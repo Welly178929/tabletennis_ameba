@@ -1,0 +1,856 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>超音波桌球</title>
+<style>
+  :root{
+    --bg:#0b1020; --panel:rgba(14,20,40,.92); --line:rgba(255,255,255,.12);
+    --text:#e8ecf8; --muted:#9aa6c4; --accent:#ffa53a;
+    --perfect:#5ef0a0; --good:#ffd84d; --miss:#ff5d6c; --blue:#6cc6ff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font-family:system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif;overflow:hidden}
+  #stage canvas{display:block}
+  .hidden{display:none!important}
+  .muted{color:var(--muted)} .small{font-size:12px}
+  kbd{background:#1e2742;border:1px solid var(--line);border-radius:4px;padding:1px 6px;font-size:.9em}
+  button{font:inherit;color:var(--text);background:#1e2742;border:1px solid var(--line);
+    border-radius:8px;padding:8px 14px;cursor:pointer}
+  button:hover{background:#28345a}
+  button.primary{background:var(--accent);color:#1a1200;border-color:transparent;font-weight:700}
+  input[type=text],#nameInput{font:inherit;color:var(--text);background:#121a33;border:1px solid var(--line);
+    border-radius:6px;padding:6px 10px}
+
+  /* HUD */
+  #hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;
+    align-items:flex-start;padding:14px 20px;pointer-events:none;text-shadow:0 2px 6px #000}
+  #hudLevel{font-weight:700;font-size:18px}
+  .hud-center{text-align:center}
+  #hudScore{font-size:40px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1}
+  #hudCombo{color:var(--accent);font-weight:700;min-height:22px;margin-top:4px}
+  #hudLives{font-size:26px;color:var(--miss);letter-spacing:4px}
+
+  #judge{position:fixed;left:50%;top:34%;transform:translate(-50%,-50%);text-align:center;
+    pointer-events:none;opacity:0}
+  #judge.show{animation:judge .7s ease-out forwards}
+  #judgeText{font-size:46px;font-weight:900;text-shadow:0 3px 12px #000}
+  #judgeSub{font-size:16px;color:var(--muted);text-shadow:0 2px 6px #000}
+  #judge.perfect #judgeText{color:var(--perfect)}
+  #judge.good #judgeText{color:var(--good)}
+  #judge.miss #judgeText{color:var(--miss)}
+  #judge.whiff #judgeText{color:var(--muted);font-size:28px}
+  @keyframes judge{0%{opacity:0;transform:translate(-50%,-30%) scale(.7)}
+    15%{opacity:1;transform:translate(-50%,-50%) scale(1.08)}
+    70%{opacity:1;transform:translate(-50%,-55%) scale(1)}
+    100%{opacity:0;transform:translate(-50%,-65%) scale(1)}}
+
+  #banner{position:fixed;left:50%;top:22%;transform:translateX(-50%);text-align:center;
+    font-size:34px;font-weight:800;pointer-events:none;opacity:0;text-shadow:0 3px 12px #000}
+  #banner small{display:block;font-size:16px;font-weight:400;color:var(--muted);margin-top:6px}
+  #banner.show{animation:banner 2.2s ease forwards}
+  @keyframes banner{0%{opacity:0}15%{opacity:1}75%{opacity:1}100%{opacity:0}}
+
+  /* timing bar */
+  #timing{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(360px,80vw);pointer-events:none}
+  .tbar{position:relative;height:14px;background:rgba(255,93,108,.35);border-radius:7px;overflow:hidden}
+  #tGood,#tPerfect{position:absolute;top:0;bottom:0}
+  #tGood{background:rgba(255,216,77,.6)} #tPerfect{background:rgba(94,240,160,.85)}
+  .tcenter{position:absolute;left:50%;top:0;bottom:0;width:2px;background:#fff;opacity:.6}
+  #tMark{position:absolute;top:-4px;width:4px;height:22px;margin-left:-2px;background:#fff;
+    border-radius:2px;box-shadow:0 0 8px #fff;left:50%;opacity:0}
+  #tMark.pop{animation:mark 1.2s ease forwards}
+  @keyframes mark{0%{opacity:1}70%{opacity:1}100%{opacity:.25}}
+  .tlabels{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px}
+
+  /* overlays */
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    background:rgba(5,8,18,.55);padding:16px;z-index:5}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px 26px;
+    width:min(640px,100%);max-height:calc(100vh - 32px);overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  .card h1{margin:0 0 6px;font-size:30px}
+  .card h1 span{font-size:16px;color:var(--accent);margin-left:8px}
+  .card h2{margin:0 0 10px}
+  .card h3{margin:16px 0 6px;font-size:16px}
+  .row{display:flex;align-items:center;gap:10px;margin:10px 0}
+  .btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+  .lvl{display:flex;align-items:center;gap:14px;width:100%;text-align:left;margin:8px 0;padding:12px 14px}
+  .lvn{font-size:26px;font-weight:900;color:var(--accent);width:28px;text-align:center}
+  .lvt{flex:1} .lvt small{display:block;color:var(--muted);margin-top:2px}
+  .lvs{text-align:right;color:var(--good);min-width:70px}
+  .lvs small{color:var(--muted)}
+  .step{border-top:1px solid var(--line);padding-top:6px;margin-top:10px}
+  .step button{margin-right:10px}
+  #beatWrap{height:110px;display:flex;align-items:center;justify-content:center}
+  #beat{width:60px;height:60px;border-radius:50%;border:3px solid var(--blue);transition:background .08s}
+  #beat.lit{background:var(--blue);box-shadow:0 0 30px var(--blue)}
+  #resStars{font-size:40px;color:var(--good);letter-spacing:6px}
+  #resStats{display:grid;grid-template-columns:1fr 1fr;gap:6px 20px;margin:10px 0}
+  #resStats b{float:right}
+  #resBoard{margin:0;padding-left:22px} #resBoard li{padding:2px 0}
+  #resBoard li.me{color:var(--accent);font-weight:700}
+
+  /* side panel */
+  #panelToggle{position:fixed;right:16px;bottom:16px;z-index:7}
+  #panel{position:fixed;right:16px;bottom:64px;width:min(320px,calc(100vw - 32px));
+    max-height:calc(100vh - 90px);overflow:auto;background:var(--panel);border:1px solid var(--line);
+    border-radius:14px;padding:14px 16px;z-index:6}
+  #panel.closed{display:none}
+  #panel h3{margin:12px 0 6px;font-size:14px;color:var(--muted)}
+  #panel h3:first-child{margin-top:0}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--miss);display:inline-block}
+  .dot.on{background:var(--perfect)}
+  .dist{margin:10px 0 4px}
+  #distNum{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+  #spark{width:100%;height:80px;background:#0e1530;border-radius:8px;display:block}
+  .sl{display:block;margin:8px 0}
+  .slh{display:flex;justify-content:space-between;font-size:13px}
+  .sl input{width:100%}
+  #toast{position:fixed;left:50%;top:16px;transform:translateX(-50%);background:#2a1a1f;
+    border:1px solid var(--miss);padding:8px 14px;border-radius:8px;z-index:9;opacity:0;
+    transition:opacity .2s;pointer-events:none;max-width:90vw}
+  #toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<div id="hud" class="hidden">
+  <div><div id="hudLevel">第 1 關</div><div id="hudBalls" class="muted">球 0 / 10</div></div>
+  <div class="hud-center"><div id="hudScore">0</div><div id="hudCombo"></div></div>
+  <div><div id="hudLives"></div></div>
+</div>
+
+<div id="judge"><div id="judgeText"></div><div id="judgeSub"></div></div>
+<div id="banner"></div>
+
+<div id="timing" class="hidden">
+  <div class="tbar"><div id="tGood"></div><div id="tPerfect"></div><div class="tcenter"></div><div id="tMark"></div></div>
+  <div class="tlabels"><span>◀ 太早</span><span>剛好</span><span>太晚 ▶</span></div>
+</div>
+
+<div id="menu" class="overlay">
+  <div class="card">
+    <h1>超音波桌球<span>發球機挑戰</span></h1>
+    <p class="muted">拍子對準超音波感測器，球飛到你面前時「往前推」就能回擊。
+      沒接硬體也能玩：<kbd>Space</kbd> 輕推、<kbd>F</kbd> 殺球。</p>
+    <div class="row">玩家名稱 <input id="nameInput" maxlength="12"></div>
+    <div id="levelList"></div>
+    <div class="btns">
+      <button id="btnCalib">校正（第一次玩請先做）</button>
+      <button id="btnOpenPanel">感測器 / 參數設定</button>
+    </div>
+  </div>
+</div>
+
+<div id="result" class="overlay hidden">
+  <div class="card">
+    <h2 id="resTitle"></h2>
+    <div id="resStars"></div>
+    <div id="resStats"></div>
+    <h3>排行榜</h3>
+    <ol id="resBoard"></ol>
+    <div class="btns">
+      <button id="btnNext" class="primary">下一關</button>
+      <button id="btnRetry">再玩一次</button>
+      <button id="btnMenu">回選單</button>
+    </div>
+  </div>
+</div>
+
+<div id="calib" class="overlay hidden">
+  <div class="card">
+    <h2>校正</h2>
+    <div class="step">
+      <h3>1. 待機距離（需連接感測器）</h3>
+      <p class="muted">把拍子正對感測器，放在平常準備揮拍的位置（約 40–50 cm），保持不動。</p>
+      <button id="btnRest">開始量測（2 秒）</button><span id="restOut" class="muted"></span>
+    </div>
+    <div class="step">
+      <h3>2. 延遲校正</h3>
+      <p class="muted">圓圈亮起、聽到嗶聲的瞬間往前揮拍，共 8 拍。
+        用感測器揮就會校正「感測器延遲」，用空白鍵就會校正「鍵盤延遲」。</p>
+      <div id="beatWrap"><div id="beat"></div></div>
+      <button id="btnBeat">開始節拍</button><span id="beatOut" class="muted"></span>
+    </div>
+    <div class="btns"><button id="btnCalibDone" class="primary">完成</button></div>
+  </div>
+</div>
+
+<button id="panelToggle">⚙ 感測器</button>
+<aside id="panel" class="closed">
+  <h3>AMB82-MINI 連線</h3>
+  <div class="row"><span id="connDot" class="dot"></span><span id="connText">未連線</span></div>
+  <button id="btnConnect" class="primary">連接 AMB82-MINI</button>
+  <div class="dist"><span id="distNum">--</span> cm <span id="rate" class="muted small"></span></div>
+  <canvas id="spark" width="576" height="160"></canvas>
+  <div class="small muted" style="margin-top:4px">白線：距離　藍虛線：待機距離　橘虛線：揮拍門檻　橘直線：偵測到揮拍</div>
+  <div id="swingInfo" class="small" style="margin-top:6px">尚未揮拍</div>
+  <h3>判定參數</h3>
+  <div id="sliders"></div>
+  <div class="row"><label><input type="checkbox" id="soundChk"> 音效</label></div>
+  <button id="btnReset">恢復預設值</button>
+</aside>
+<div id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+const median = arr => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ============ 設定（存在瀏覽器） ============ */
+const DEFAULTS = { restCm: 45, dropCm: 15, lookbackMs: 160, windowMs: 150, perfectMs: 60,
+                   latSensor: 0, latKey: 0, sound: true, name: '玩家' };
+let CFG = { ...DEFAULTS };
+try { Object.assign(CFG, JSON.parse(localStorage.getItem('uspp.cfg') || '{}')); } catch (e) {}
+function saveCfg() { try { localStorage.setItem('uspp.cfg', JSON.stringify(CFG)); } catch (e) {} }
+
+/* ============ 音效 ============ */
+let actx = null;
+function audio() {
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  if (actx && actx.state === 'suspended') actx.resume();
+  return actx;
+}
+function tone(freq, dur = 0.08, type = 'sine', vol = 0.2, slide = 0) {
+  if (!CFG.sound) return;
+  const a = audio(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain(), t = a.currentTime;
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  bounce: () => tone(950, 0.05, 'triangle', 0.15),
+  launch: () => tone(260, 0.07, 'triangle', 0.12, 200),
+  hit: () => tone(520, 0.09, 'square', 0.1, 300),
+  perfect: () => { tone(880, 0.1, 'sine', 0.2); setTimeout(() => tone(1320, 0.16, 'sine', 0.18), 70); },
+  target: () => { tone(660, 0.1, 'sine', 0.18); setTimeout(() => tone(990, 0.1, 'sine', 0.18), 80); setTimeout(() => tone(1320, 0.2, 'sine', 0.18), 160); },
+  miss: () => tone(180, 0.25, 'sawtooth', 0.12, -80),
+  click: () => tone(1500, 0.04, 'square', 0.15),
+};
+
+/* ============ UI 小工具 ============ */
+let toastTimer = 0;
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200); }
+function judge(text, cls, sub = '') {
+  const j = $('judge'); $('judgeText').textContent = text; $('judgeSub').textContent = sub;
+  j.className = cls; void j.offsetWidth; j.classList.add('show');
+}
+function banner(text, sub) {
+  const b = $('banner'); b.innerHTML = esc(text) + (sub ? `<small>${esc(sub)}</small>` : '');
+  b.classList.remove('show'); void b.offsetWidth; b.classList.add('show');
+}
+function updateTimingBar() {
+  const span = 250, gw = CFG.windowMs / span * 50, pw = CFG.perfectMs / span * 50;
+  $('tGood').style.cssText = `left:${50 - gw}%;width:${gw * 2}%`;
+  $('tPerfect').style.cssText = `left:${50 - pw}%;width:${pw * 2}%`;
+}
+function markTiming(dt) {
+  const m = $('tMark'); m.style.left = (50 + clamp(dt / 250, -1, 1) * 50) + '%';
+  m.classList.remove('pop'); void m.offsetWidth; m.classList.add('pop');
+}
+// 點完按鈕就取消焦點，避免空白鍵又觸發按鈕
+document.addEventListener('click', e => { const b = e.target.closest('button'); if (b) b.blur(); });
+
+/* ============ 序列埠（Web Serial） ============ */
+let port = null, reader = null, connected = false;
+function updateConn() {
+  $('connDot').classList.toggle('on', connected);
+  $('connText').textContent = connected ? '已連線' : '未連線';
+  $('btnConnect').textContent = connected ? '中斷連線' : '連接 AMB82-MINI';
+}
+async function connectSerial() {
+  if (!('serial' in navigator)) { toast('此瀏覽器不支援 Web Serial，請用電腦版 Chrome 或 Edge'); return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+  } catch (e) { toast('連線取消或失敗：' + e.message + '（Arduino 序列埠監控視窗要先關掉）'); port = null; return; }
+  connected = true; updateConn(); toast('已連接，請拿拍子在感測器前試揮');
+  readLoop();
+}
+async function readLoop() {
+  const decoder = new TextDecoderStream();
+  const pipeDone = port.readable.pipeTo(decoder.writable).catch(() => {});
+  reader = decoder.readable.getReader();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { handleLine(buf.slice(0, i).trim()); buf = buf.slice(i + 1); }
+      if (buf.length > 2000) buf = '';
+    }
+  } catch (e) { console.warn(e); }
+  try { reader.releaseLock(); } catch (e) {}
+  await pipeDone;
+  try { await port.close(); } catch (e) {}
+  reader = null; port = null; connected = false; updateConn();
+}
+async function disconnectSerial() { if (reader) { try { await reader.cancel(); } catch (e) {} } }
+function handleLine(line) {
+  if (line.startsWith('D,')) {
+    const d = parseFloat(line.slice(2));
+    if (!isNaN(d)) onSample(performance.now(), d);
+  }
+}
+
+/* ============ 揮拍偵測 ============ */
+const samples = [];       // {t, d}
+const swingMarks = [];    // 偵測到揮拍的時間點（畫圖用）
+let lastDist = -1, lastSampleT = 0, lastSwingT = 0;
+
+function onSample(t, d) {
+  samples.push({ t, d });
+  while (samples.length && t - samples[0].t > 3000) samples.shift();
+  lastSampleT = t;
+  if (d < 0) return;
+  lastDist = d;
+  if (calib.mode === 'rest') calib.restVals.push(d);
+  if (t - lastSwingT < 280) return;                // 冷卻時間，避免一次揮拍算兩次
+
+  // 在時間窗內找最遠點；只接受從「待機附近」開始的推進，
+  // 避免拍子從旁邊伸進來（牆壁 → 拍子）被誤判成揮拍
+  let maxD = -1, maxT = t;
+  for (let i = samples.length - 1; i >= 0; i--) {
+    const s = samples[i];
+    if (t - s.t > CFG.lookbackMs) break;
+    if (s.d > 0 && s.d <= CFG.restCm + 25 && s.d > maxD) { maxD = s.d; maxT = s.t; }
+  }
+  const drop = maxD - d;
+  if (maxD > 0 && drop >= CFG.dropCm) {
+    const dt = Math.max(t - maxT, 16);
+    const speed = drop / dt * 1000;                // cm/s
+    const power = clamp((speed - 80) / 250, 0, 1);
+    lastSwingT = t;
+    triggerSwing(t, power, 'sensor', speed);
+  }
+}
+
+function triggerSwing(tRaw, power, src, speed) {
+  swingMarks.push(tRaw); if (swingMarks.length > 20) swingMarks.shift();
+  paddle.userData.t = performance.now(); paddle.userData.p = power;
+  $('swingInfo').textContent = `上次揮拍：${src === 'sensor' ? '感測器' : '鍵盤'}` +
+    (speed ? `　速度 ${Math.round(speed)} cm/s` : '') + `　力道 ${Math.round(power * 100)}%`;
+  if (calib.mode === 'beat') { calib.swings.push({ t: tRaw, src }); return; }
+  if (state === 'playing') {
+    const t = tRaw - (src === 'sensor' ? CFG.latSensor : CFG.latKey);
+    onSwing(t, power);
+  }
+}
+
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type === 'text') return;
+  if (e.code === 'Space' || e.code === 'KeyF') {
+    e.preventDefault();
+    if (e.repeat) return;
+    audio();
+    triggerSwing(performance.now(), e.code === 'KeyF' ? 0.9 : 0.4, 'key', null);
+  } else if (e.code === 'Escape') {
+    if (state === 'playing' || state === 'result') toMenu();
+    else if (state === 'calib') closeCalib();
+  }
+});
+
+/* ============ Three.js 場景 ============ */
+const TABLE = { L: 2.74, W: 1.525, top: 0.76 };
+const HALF_W = TABLE.W / 2, HALF_L = TABLE.L / 2;
+const R = 0.022;          // 球半徑（略大於真實，比較看得清楚）
+const HIT_Z = 1.55;       // 擊球平面（玩家這端）
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+$('stage').appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b1020);
+scene.fog = new THREE.Fog(0x0b1020, 6, 14);
+const camera = new THREE.PerspectiveCamera(62, 1, 0.01, 50);
+camera.position.set(0, 1.3, 2.3);
+camera.lookAt(0, 0.8, -0.7);
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x202030, 0.75));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(1, 4, 2); scene.add(sun);
+const spot = new THREE.PointLight(0xfff2dd, 0.6, 8); spot.position.set(0, 2.6, 0); scene.add(spot);
+
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.MeshStandardMaterial({ color: 0x141a30, roughness: 1 }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+const grid = new THREE.GridHelper(30, 60, 0x24305a, 0x1a2242); grid.position.y = 0.001; scene.add(grid);
+
+// 球桌
+const tableTop = new THREE.Mesh(new THREE.BoxGeometry(TABLE.W, 0.03, TABLE.L),
+  new THREE.MeshStandardMaterial({ color: 0x1f5fa8, roughness: 0.55 }));
+tableTop.position.set(0, TABLE.top - 0.015, 0); scene.add(tableTop);
+const white = new THREE.MeshBasicMaterial({ color: 0xffffff });
+function line(w, d, x, z) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.002, d), white); m.position.set(x, TABLE.top + 0.001, z); scene.add(m); }
+line(0.02, TABLE.L, -HALF_W + 0.01, 0); line(0.02, TABLE.L, HALF_W - 0.01, 0);
+line(TABLE.W, 0.02, 0, -HALF_L + 0.01); line(TABLE.W, 0.02, 0, HALF_L - 0.01);
+line(0.004, TABLE.L, 0, 0);
+const legMat = new THREE.MeshStandardMaterial({ color: 0x2a2f40 });
+for (const [x, z] of [[-0.65, -1.2], [0.65, -1.2], [-0.65, 1.2], [0.65, 1.2]]) {
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, TABLE.top, 0.05), legMat); leg.position.set(x, TABLE.top / 2, z); scene.add(leg);
+}
+// 球網
+const net = new THREE.Mesh(new THREE.PlaneGeometry(TABLE.W + 0.3, 0.1525),
+  new THREE.MeshBasicMaterial({ color: 0xdddddd, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false }));
+net.position.set(0, TABLE.top + 0.076, 0); scene.add(net);
+const netTop = new THREE.Mesh(new THREE.BoxGeometry(TABLE.W + 0.3, 0.012, 0.006), white);
+netTop.position.set(0, TABLE.top + 0.152, 0); scene.add(netTop);
+
+// 發球機
+const launcher = new THREE.Group();
+const lBody = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.26), new THREE.MeshStandardMaterial({ color: 0xff7a1a, roughness: 0.4 }));
+const lNozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.18, 20), new THREE.MeshStandardMaterial({ color: 0x333a50 }));
+lNozzle.rotation.x = Math.PI / 2; lNozzle.position.z = 0.18;
+const lEye = new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 10), new THREE.MeshBasicMaterial({ color: 0x6cc6ff }));
+lEye.position.set(0, 0.17, 0.05);
+launcher.add(lBody, lNozzle, lEye);
+launcher.position.set(0, 1.0, -1.85); scene.add(launcher);
+launcher.userData.kick = -1e9;
+
+// 球拍（第一視角，會自動跟著球的左右位置）
+const paddle = new THREE.Group();
+const blade = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.012, 32), new THREE.MeshStandardMaterial({ color: 0xd42a3a, roughness: 0.6 }));
+blade.rotation.x = Math.PI / 2;
+const handle = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.1, 0.02), new THREE.MeshStandardMaterial({ color: 0xc89a5b }));
+handle.position.y = -0.11;
+paddle.add(blade, handle);
+paddle.position.set(0.18, 1.0, 1.8);
+paddle.userData = { t: -1e9, p: 0 };
+scene.add(paddle);
+
+// 共用的幾何與材質
+const ballGeo = new THREE.SphereGeometry(R, 20, 16);
+const ballMat = new THREE.MeshStandardMaterial({ color: 0xffa53a, emissive: 0x552200, roughness: 0.4 });
+const shadowGeo = new THREE.CircleGeometry(R * 1.2, 16);
+const ringGeo = new THREE.RingGeometry(0.045, 0.056, 48);
+const targetGeo = new THREE.PlaneGeometry(0.42, 0.36);
+
+/* ============ 關卡 ============ */
+const LEVELS = [
+  { name: '暖身', desc: '慢速直球，跟著光圈縮小的節奏揮拍。', balls: 10, T: [1.6, 1.6], gap: [2300, 2300], xr: 0, hint: true },
+  { name: '加速', desc: '球速一顆比一顆快，保持節奏！', balls: 12, ramp: [1.4, 0.85], gap: [2000, 1400], xr: 0.1, hint: true },
+  { name: '變化球', desc: '落點、高度、速度都會隨機變化。', balls: 12, T: [0.95, 1.35], gap: [1700, 2200], xr: 0.45, bounceVar: true, hint: true },
+  { name: '打靶', desc: '早揮偏左、晚揮偏右；輕推落點近、用力揮落點深。打中黃色目標 +300！', balls: 12, T: [1.25, 1.25], gap: [2400, 2400], xr: 0.15, hint: true, targets: true },
+  { name: 'Boss 發球機', desc: '快慢球交錯、沒有提示光圈，撐過 20 球！', balls: 20, T: [0.75, 1.45], gap: [1300, 2000], xr: 0.4, bounceVar: true, hint: false },
+];
+
+/* ============ 遊戲狀態 ============ */
+let state = 'menu';   // menu | playing | result | calib
+const game = { li: 0, level: null, balls: [], spawned: 0, nextSpawn: 0, score: 0, combo: 0, maxCombo: 0,
+               lives: 3, hits: 0, perfects: 0, targetsHit: 0, ending: false, runId: 0 };
+
+// 每顆球的軌跡由數段「直線 + 拋物線高度」組成，因此到達時間可以精準掌握
+function posAt(b, now) {
+  let i = 0;
+  for (let k = b.segs.length - 1; k >= 0; k--) if (now >= b.segs[k].t0) { i = k; break; }
+  const sg = b.segs[i], s = (now - sg.t0) / sg.dur;
+  let y = lerp(sg.a.y, sg.b.y, s) + 4 * sg.h * s * (1 - s);
+  if (y < R) y = R;
+  return { x: lerp(sg.a.x, sg.b.x, s), y, z: lerp(sg.a.z, sg.b.z, s), i };
+}
+
+function genIncoming(L, idx, now) {
+  const f = L.balls > 1 ? idx / (L.balls - 1) : 0;
+  const T = L.ramp ? lerp(L.ramp[0], L.ramp[1], f) : rand(L.T[0], L.T[1]);
+  const xr = L.xr || 0;
+  const P0 = { x: rand(-0.12, 0.12), y: 1.02, z: -1.62 };
+  const H = { x: rand(-xr, xr), y: L.bounceVar ? rand(0.9, 1.08) : 0.97, z: HIT_Z };
+  const zb = L.bounceVar ? rand(0.3, 0.8) : 0.55;
+  const fz = (zb - P0.z) / (H.z - P0.z);
+  const B = { x: lerp(P0.x, H.x, fz), y: TABLE.top + R, z: zb };
+  const d1 = zb - P0.z, d2 = H.z - zb;
+  const T1 = T * d1 / (d1 + d2 * 1.3) * 1000, T2 = T * 1000 - T1;
+  const h1 = 0.1 + 0.12 * clamp((T - 0.7) / 0.8, 0, 1);   // 慢球弧度較高
+  return {
+    segs: [{ t0: now, dur: T1, a: P0, b: B, h: h1 }, { t0: now + T1, dur: T2, a: B, b: H, h: 0.12 }],
+    arrival: now + T * 1000,
+  };
+}
+
+function spawnBall(now) {
+  const L = game.level, idx = game.spawned++;
+  const g = genIncoming(L, idx, now);
+  const b = { state: 'incoming', segs: g.segs, arrival: g.arrival, segIdx: 0, endAt: 0,
+              mesh: new THREE.Mesh(ballGeo, ballMat),
+              shadow: new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false })),
+              ring: null, target: null };
+  b.shadow.rotation.x = -Math.PI / 2;
+  scene.add(b.mesh, b.shadow);
+  if (L.hint) {
+    b.ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0x6cc6ff, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+    const H = g.segs[1].b; b.ring.position.set(H.x, H.y, H.z); b.ring.lookAt(camera.position); scene.add(b.ring);
+  }
+  if (L.targets) {
+    const tx = [-0.42, 0, 0.42][Math.floor(Math.random() * 3)], tz = Math.random() < 0.5 ? -0.55 : -1.05;
+    b.target = new THREE.Mesh(targetGeo, new THREE.MeshBasicMaterial({ color: 0xffe14d, transparent: true, opacity: 0.45, depthWrite: false }));
+    b.target.rotation.x = -Math.PI / 2; b.target.position.set(tx, TABLE.top + 0.003, tz);
+    b.target.userData = { x: tx, z: tz }; scene.add(b.target);
+  }
+  game.balls.push(b);
+  launcher.userData.kick = now; SFX.launch();
+  const gap = L.ramp ? lerp(L.gap[0], L.gap[1], L.balls > 1 ? idx / (L.balls - 1) : 0) : rand(L.gap[0], L.gap[1]);
+  game.nextSpawn = now + gap;
+  updateHUD();
+}
+
+function removeBall(b) {
+  scene.remove(b.mesh, b.shadow); b.shadow.material.dispose();
+  if (b.ring) { scene.remove(b.ring); b.ring.material.dispose(); }
+  if (b.target) { scene.remove(b.target); b.target.material.dispose(); }
+}
+function clearBalls() { for (const b of game.balls) removeBall(b); game.balls.length = 0; }
+
+function onSwing(t, power) {
+  let best = null, bestDt = Infinity;
+  for (const b of game.balls) {
+    if (b.state !== 'incoming') continue;
+    const dt = t - b.arrival;
+    if (Math.abs(dt) < Math.abs(bestDt)) { best = b; bestDt = dt; }
+  }
+  if (!best || Math.abs(bestDt) > CFG.windowMs + 120) { judge('揮空', 'whiff'); return; }
+  resolveHit(best, bestDt, power);
+}
+
+function resolveHit(b, dt, power) {
+  const now = performance.now();
+  const adt = Math.abs(dt);
+  const perfect = adt <= CFG.perfectMs, good = adt <= CFG.windowMs;
+  const S = posAt(b, now);
+  // 落點：時機決定左右（早 → 左、晚 → 右），力道決定深淺
+  const lx = good ? (dt / CFG.windowMs) * 0.6 : Math.sign(dt || 1) * rand(1.0, 1.3);
+  const lz = -0.3 - power * 1.0;
+  const Tr = (0.8 - power * 0.35) * 1000;
+  const land = { x: lx, y: TABLE.top + R, z: lz };
+  b.state = 'return'; b.segIdx = 0;
+  b.segs = [{ t0: now, dur: Tr, a: { x: S.x, y: S.y, z: S.z }, b: land, h: 0.18 + 0.12 * (1 - power) }];
+  if (good) b.segs.push({ t0: now + Tr, dur: 500, a: land, b: { x: lx * 1.2, y: 0.85, z: lz - 1.1 }, h: 0.2 });
+  b.endAt = now + Tr + 650;
+  if (b.ring) b.ring.visible = false;
+  spawnFx(new THREE.Vector3(S.x, S.y, S.z), good ? (perfect ? 0x5ef0a0 : 0xffd84d) : 0xff5d6c);
+  markTiming(dt);
+  const sub = `${dt > 0 ? '+' : ''}${Math.round(dt)} ms · 力道 ${Math.round(power * 100)}%`;
+
+  if (!good) { doMiss(dt < 0 ? '太早！' : '太慢！', sub); return; }
+
+  game.hits++; game.combo++; game.maxCombo = Math.max(game.maxCombo, game.combo);
+  if (perfect) game.perfects++;
+  const mult = 1 + Math.floor(game.combo / 5) * 0.5;
+  let pts = (perfect ? 200 : 100) * (1 + power * 0.5) * mult;
+  let label = perfect ? 'PERFECT' : 'GOOD';
+  if (power >= 0.6) label += ' 殺球！';
+  if (b.target) {
+    const tg = b.target.userData;
+    if (Math.abs(lx - tg.x) <= 0.24 && Math.abs(lz - tg.z) <= 0.21) {
+      pts += 300; game.targetsHit++; label = '命中！' + label;
+      b.target.material.color.set(0x5ef0a0); b.target.userData.hit = true;
+      setTimeout(SFX.target, Tr);
+    }
+  }
+  game.score += Math.round(pts);
+  judge(label, perfect ? 'perfect' : 'good', sub);
+  perfect ? SFX.perfect() : SFX.hit();
+  updateHUD();
+}
+
+function doMiss(text, sub = '') {
+  game.lives--; game.combo = 0;
+  judge(text, 'miss', sub); SFX.miss(); updateHUD();
+  if (game.lives <= 0 && !game.ending) {
+    game.ending = true;
+    const id = game.runId;
+    setTimeout(() => { if (game.runId === id) endLevel(false); }, 1000);
+  }
+}
+
+function gameTick(now) {
+  const L = game.level;
+  if (!game.ending && game.spawned < L.balls && now >= game.nextSpawn) spawnBall(now);
+  const missAfter = CFG.windowMs + 120 + Math.max(0, CFG.latSensor, CFG.latKey);
+  for (const b of game.balls) {
+    if (b.state === 'incoming' && now > b.arrival + missAfter) {
+      b.state = 'missed'; b.endAt = now + 900;
+      if (b.ring) b.ring.visible = false;
+      if (!game.ending) doMiss('沒接到！');
+    }
+  }
+  if (!game.ending && game.spawned >= L.balls && !game.balls.some(b => b.state === 'incoming')) {
+    game.ending = true;
+    const id = game.runId;
+    setTimeout(() => { if (game.runId === id) endLevel(true); }, 1300);
+  }
+}
+
+function updateBalls(now) {
+  for (let k = game.balls.length - 1; k >= 0; k--) {
+    const b = game.balls[k];
+    const p = posAt(b, now);
+    if (p.i !== b.segIdx) { b.segIdx = p.i; SFX.bounce(); }
+    b.mesh.position.set(p.x, p.y, p.z);
+    const onTable = Math.abs(p.x) < HALF_W && Math.abs(p.z) < HALF_L;
+    b.shadow.visible = onTable;
+    if (onTable) {
+      const hgt = p.y - TABLE.top;
+      b.shadow.position.set(p.x, TABLE.top + 0.002, p.z);
+      b.shadow.scale.setScalar(1 + hgt * 1.5);
+      b.shadow.material.opacity = 0.45 / (1 + hgt * 3);
+    }
+    if (b.ring && b.state === 'incoming') {
+      const kk = (b.arrival - now) / 900;
+      if (kk >= 0 && kk <= 1) { b.ring.visible = true; b.ring.scale.setScalar(1 + kk * 3); b.ring.material.opacity = 0.25 + 0.7 * (1 - kk); }
+      else b.ring.visible = false;
+    }
+    if (b.target && !b.target.userData.hit) b.target.material.opacity = 0.3 + 0.2 * Math.sin(now / 140);
+    if (b.state !== 'incoming' && ((b.endAt && now > b.endAt) || p.z > 3.5)) { removeBall(b); game.balls.splice(k, 1); }
+  }
+}
+
+const fxList = [];
+function spawnFx(pos, color) {
+  const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }));
+  m.position.copy(pos); m.lookAt(camera.position); scene.add(m);
+  fxList.push({ m, t0: performance.now(), dur: 380 });
+}
+function updateFx(now) {
+  for (let i = fxList.length - 1; i >= 0; i--) {
+    const f = fxList[i], k = (now - f.t0) / f.dur;
+    if (k >= 1) { scene.remove(f.m); f.m.material.dispose(); fxList.splice(i, 1); continue; }
+    f.m.scale.setScalar(1 + k * 4); f.m.material.opacity = 0.9 * (1 - k);
+  }
+}
+
+function updatePaddle(now) {
+  const k = (now - paddle.userData.t) / 200;
+  const push = (k >= 0 && k < 1) ? Math.sin(Math.PI * k) * (0.18 + 0.22 * paddle.userData.p) : 0;
+  let tx = 0.18;
+  const inc = game.balls.find(b => b.state === 'incoming');
+  if (inc) tx = inc.mesh.position.x + 0.1;
+  paddle.position.x += (tx - paddle.position.x) * 0.15;
+  paddle.position.z = 1.8 - push;
+  paddle.rotation.x = -0.25 - push * 1.5;
+  const kick = clamp(1 - (now - launcher.userData.kick) / 200, 0, 1);
+  launcher.position.z = -1.85 - 0.06 * kick;
+  lEye.material.color.set(kick > 0 ? 0xffe14d : 0x6cc6ff);
+}
+
+/* ============ HUD / 流程 ============ */
+function updateHUD() {
+  const L = game.level; if (!L) return;
+  $('hudLevel').textContent = `第 ${game.li + 1} 關：${L.name}`;
+  $('hudBalls').textContent = `球 ${game.spawned} / ${L.balls}`;
+  $('hudScore').textContent = game.score;
+  $('hudCombo').textContent = game.combo >= 2 ? `${game.combo} COMBO` + (game.combo >= 5 ? ` ×${1 + Math.floor(game.combo / 5) * 0.5}` : '') : '';
+  $('hudLives').textContent = '❤'.repeat(Math.max(0, game.lives)) + '♡'.repeat(3 - Math.max(0, game.lives));
+}
+
+function showOnly(id) {
+  for (const o of ['menu', 'result', 'calib']) $(o).classList.toggle('hidden', o !== id);
+  const playing = id === null;
+  $('hud').classList.toggle('hidden', !playing);
+  $('timing').classList.toggle('hidden', !playing);
+}
+
+function startLevel(i) {
+  clearBalls();
+  game.runId++;
+  Object.assign(game, { li: i, level: LEVELS[i], spawned: 0, score: 0, combo: 0, maxCombo: 0, lives: 3,
+                        hits: 0, perfects: 0, targetsHit: 0, ending: false, nextSpawn: performance.now() + 2000 });
+  state = 'playing';
+  showOnly(null); updateHUD(); updateTimingBar();
+  banner(`第 ${i + 1} 關：${LEVELS[i].name}`, LEVELS[i].desc);
+}
+
+function toMenu() { game.runId++; clearBalls(); state = 'menu'; renderMenu(); showOnly('menu'); }
+
+/* 排行榜（存在這台電腦的瀏覽器） */
+function loadLB() { try { return JSON.parse(localStorage.getItem('uspp.lb') || '{}'); } catch (e) { return {}; } }
+function addScore(i, entry) {
+  const lb = loadLB(); const arr = lb[i] || []; arr.push(entry);
+  arr.sort((a, b) => b.score - a.score); lb[i] = arr.slice(0, 5);
+  try { localStorage.setItem('uspp.lb', JSON.stringify(lb)); } catch (e) {}
+  return lb[i];
+}
+function bestOf(i) {
+  const arr = loadLB()[i] || []; if (!arr.length) return null;
+  return { score: arr[0].score, stars: Math.max(...arr.map(e => e.stars || 0)) };
+}
+
+function endLevel(cleared) {
+  if (state !== 'playing') return;
+  state = 'result';
+  const L = game.level, ratio = game.hits / L.balls;
+  const stars = !cleared ? 0 : ratio >= 0.9 ? 3 : ratio >= 0.7 ? 2 : 1;
+  const entry = { name: CFG.name || '玩家', score: game.score, stars, id: Math.random().toString(36).slice(2) };
+  const board = addScore(game.li, entry);
+  $('resTitle').textContent = cleared ? `第 ${game.li + 1} 關 過關！` : `第 ${game.li + 1} 關 失敗…`;
+  $('resStars').textContent = '★'.repeat(stars) + '☆'.repeat(3 - stars);
+  $('resStats').innerHTML =
+    `<div>分數<b>${game.score}</b></div><div>回擊<b>${game.hits} / ${L.balls}</b></div>` +
+    `<div>Perfect<b>${game.perfects}</b></div><div>最高 Combo<b>${game.maxCombo}</b></div>` +
+    (L.targets ? `<div>命中目標<b>${game.targetsHit}</b></div>` : '');
+  $('resBoard').innerHTML = board.map(e =>
+    `<li class="${e.id === entry.id ? 'me' : ''}">${esc(e.name)} — ${e.score} ${'★'.repeat(e.stars || 0)}</li>`).join('');
+  $('btnNext').style.display = (cleared && game.li < LEVELS.length - 1) ? '' : 'none';
+  showOnly('result');
+}
+
+function renderMenu() {
+  const box = $('levelList'); box.innerHTML = '';
+  LEVELS.forEach((L, i) => {
+    const best = bestOf(i);
+    const b = document.createElement('button'); b.className = 'lvl';
+    b.innerHTML = `<div class="lvn">${i + 1}</div><div class="lvt"><b>${esc(L.name)}</b><small>${esc(L.desc)}</small></div>` +
+      `<div class="lvs">${best ? '★'.repeat(best.stars) + '☆'.repeat(3 - best.stars) + `<br><small>最高 ${best.score}</small>` : '<small>未挑戰</small>'}</div>`;
+    b.onclick = () => { audio(); startLevel(i); };
+    box.appendChild(b);
+  });
+  $('nameInput').value = CFG.name;
+}
+
+/* ============ 校正 ============ */
+const calib = { mode: null, restVals: [], restEnd: 0, beats: [], played: [], swings: [], end: 0 };
+function openCalib() { audio(); state = 'calib'; showOnly('calib'); $('restOut').textContent = ''; $('beatOut').textContent = ''; }
+function closeCalib() { calib.mode = null; state = 'menu'; renderMenu(); showOnly('menu'); }
+
+$('btnRest').onclick = () => {
+  if (!connected) { toast('請先在右下角「⚙ 感測器」連接 AMB82-MINI'); return; }
+  calib.mode = 'rest'; calib.restVals = []; calib.restEnd = performance.now() + 2000;
+  $('restOut').textContent = '　量測中，請保持不動…';
+};
+$('btnBeat').onclick = () => {
+  const now = performance.now();
+  calib.mode = 'beat'; calib.swings = []; calib.played = [];
+  calib.beats = Array.from({ length: 8 }, (_, k) => now + 1500 + k * 800);
+  calib.end = calib.beats[7] + 700;
+  $('beatOut').textContent = '　準備…';
+};
+
+function calibTick(now) {
+  if (calib.mode === 'rest' && now >= calib.restEnd) {
+    calib.mode = null;
+    if (calib.restVals.length < 10) { $('restOut').textContent = '　有效資料太少，請確認拍子正對感測器'; return; }
+    CFG.restCm = Math.round(median(calib.restVals)); saveCfg(); buildSliders();
+    $('restOut').textContent = `　待機距離 = ${CFG.restCm} cm ✔`;
+  }
+  if (calib.mode === 'beat') {
+    const nextIdx = calib.played.length;
+    if (nextIdx < calib.beats.length && now >= calib.beats[nextIdx]) {
+      calib.played.push(now); SFX.click();
+      const el = $('beat'); el.classList.add('lit'); setTimeout(() => el.classList.remove('lit'), 120);
+      $('beatOut').textContent = `　${nextIdx + 1} / 8`;
+    }
+    if (nextIdx < calib.beats.length) {
+      const k = clamp((calib.beats[nextIdx] - now) / 800, 0, 1);
+      $('beat').style.transform = `scale(${1 + k * 0.8})`;
+    }
+    if (now >= calib.end) {
+      calib.mode = null; $('beat').style.transform = '';
+      const dts = [], cnt = { sensor: 0, key: 0 };
+      for (const s of calib.swings) {
+        let best = Infinity;
+        for (const bt of calib.played) { const d = s.t - bt; if (Math.abs(d) < Math.abs(best)) best = d; }
+        if (Math.abs(best) < 400) { dts.push(best); cnt[s.src]++; }
+      }
+      if (dts.length < 4) { $('beatOut').textContent = `　有效揮拍只有 ${dts.length} 次，請再試一次`; return; }
+      const src = cnt.sensor >= cnt.key ? 'sensor' : 'key';
+      const lat = Math.round(median(dts));
+      CFG[src === 'sensor' ? 'latSensor' : 'latKey'] = lat; saveCfg(); buildSliders();
+      $('beatOut').textContent = `　${dts.length} 次有效揮拍，${src === 'sensor' ? '感測器' : '鍵盤'}延遲 = ${lat} ms ✔`;
+    }
+  }
+}
+
+/* ============ 側邊面板 ============ */
+const SLIDERS = [
+  ['dropCm', '揮拍門檻：距離縮短超過', 6, 40, 1, 'cm'],
+  ['lookbackMs', '揮拍偵測時間窗', 80, 300, 10, 'ms'],
+  ['restCm', '待機距離', 15, 120, 1, 'cm'],
+  ['windowMs', 'Good 判定範圍 ±', 80, 250, 5, 'ms'],
+  ['perfectMs', 'Perfect 判定範圍 ±', 20, 100, 5, 'ms'],
+  ['latSensor', '感測器延遲補償', -50, 300, 5, 'ms'],
+  ['latKey', '鍵盤延遲補償', -50, 200, 5, 'ms'],
+];
+function buildSliders() {
+  const box = $('sliders'); box.innerHTML = '';
+  for (const [k, label, min, max, step, unit] of SLIDERS) {
+    const w = document.createElement('label'); w.className = 'sl';
+    w.innerHTML = `<div class="slh"><span>${label}</span><b>${CFG[k]} ${unit}</b></div><input type="range" min="${min}" max="${max}" step="${step}" value="${CFG[k]}">`;
+    const inp = w.querySelector('input'), val = w.querySelector('b');
+    inp.addEventListener('input', () => {
+      CFG[k] = +inp.value; val.textContent = CFG[k] + ' ' + unit; saveCfg(); updateTimingBar();
+      if (k === 'perfectMs' && CFG.perfectMs > CFG.windowMs) { CFG.windowMs = CFG.perfectMs; buildSliders(); }
+    });
+    box.appendChild(w);
+  }
+}
+
+function drawSpark(now) {
+  const c = $('spark'), g = c.getContext('2d'), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  const maxY = Math.max(100, CFG.restCm + 50);
+  const y = d => H - (Math.min(d, maxY) / maxY) * (H - 8) - 4;
+  g.lineWidth = 2; g.setLineDash([8, 8]);
+  g.strokeStyle = 'rgba(108,198,255,.7)'; g.beginPath(); g.moveTo(0, y(CFG.restCm)); g.lineTo(W, y(CFG.restCm)); g.stroke();
+  g.strokeStyle = 'rgba(255,165,58,.7)'; g.beginPath(); g.moveTo(0, y(CFG.restCm - CFG.dropCm)); g.lineTo(W, y(CFG.restCm - CFG.dropCm)); g.stroke();
+  g.setLineDash([]);
+  g.fillStyle = 'rgba(255,165,58,.9)';
+  for (const t of swingMarks) { const x = W - (now - t) / 3000 * W; if (x >= 0) g.fillRect(x - 1.5, 0, 3, H); }
+  g.strokeStyle = '#e8ecf8'; g.lineWidth = 3; g.beginPath();
+  let started = false;
+  for (const s of samples) {
+    const x = W - (now - s.t) / 3000 * W;
+    if (s.d < 0) { started = false; continue; }
+    if (!started) { g.moveTo(x, y(s.d)); started = true; } else g.lineTo(x, y(s.d));
+  }
+  g.stroke();
+}
+function updateDistUI(now) {
+  const stale = now - lastSampleT > 500;
+  $('distNum').textContent = (!connected || stale) ? '--' : (lastDist < 0 ? '--' : lastDist.toFixed(1));
+  const n = samples.filter(s => now - s.t <= 1000).length;
+  $('rate').textContent = connected ? (stale ? '（沒收到資料）' : `${n} Hz`) : '';
+}
+
+/* ============ 綁定按鈕 ============ */
+$('btnConnect').onclick = () => connected ? disconnectSerial() : connectSerial();
+$('panelToggle').onclick = () => $('panel').classList.toggle('closed');
+$('btnOpenPanel').onclick = () => $('panel').classList.remove('closed');
+$('btnCalib').onclick = openCalib;
+$('btnCalibDone').onclick = closeCalib;
+$('btnRetry').onclick = () => startLevel(game.li);
+$('btnNext').onclick = () => startLevel(Math.min(game.li + 1, LEVELS.length - 1));
+$('btnMenu').onclick = toMenu;
+$('nameInput').addEventListener('input', e => { CFG.name = e.target.value.trim() || '玩家'; saveCfg(); });
+$('soundChk').checked = CFG.sound;
+$('soundChk').onchange = e => { CFG.sound = e.target.checked; saveCfg(); };
+$('btnReset').onclick = () => { const name = CFG.name; CFG = { ...DEFAULTS, name }; saveCfg(); buildSliders(); updateTimingBar(); $('soundChk').checked = CFG.sound; toast('已恢復預設值'); };
+
+buildSliders(); updateTimingBar(); renderMenu(); updateConn();
+
+/* ============ 主迴圈 ============ */
+function frame() {
+  const now = performance.now();
+  if (state === 'playing') gameTick(now);
+  if (state === 'calib') calibTick(now);
+  updateBalls(now); updatePaddle(now); updateFx(now);
+  if (!$('panel').classList.contains('closed')) { drawSpark(now); updateDistUI(now); }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
