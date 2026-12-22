@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>超音波桌球 Dashboard</title>
+<style>
+  :root{
+    --bg:#0b1020; --card:#121a33; --line:rgba(255,255,255,.12);
+    --text:#e8ecf8; --muted:#9aa6c4; --accent:#ffa53a;
+    --ok:#5ef0a0; --warn:#ffd84d; --bad:#ff5d6c; --blue:#6cc6ff;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif;font-size:14px}
+  main{max-width:1200px;margin:0 auto;padding:16px}
+  h1{font-size:22px;margin:4px 0 2px} h1 span{color:var(--accent);font-size:14px;margin-left:8px}
+  h2{font-size:15px;margin:0 0 10px;color:var(--muted);font-weight:600}
+  .muted{color:var(--muted)} .small{font-size:12px}
+  .grid{display:grid;gap:14px;grid-template-columns:repeat(12,1fr);margin-top:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
+  .c3{grid-column:span 3} .c4{grid-column:span 4} .c5{grid-column:span 5} .c7{grid-column:span 7}
+  .c8{grid-column:span 8} .c12{grid-column:span 12}
+  @media (max-width:900px){ .c3{grid-column:span 6} .c4,.c5,.c7,.c8{grid-column:span 12} }
+  @media (max-width:520px){ .c3{grid-column:span 12} }
+  button,select,input{font:inherit;color:var(--text);background:#1e2742;border:1px solid var(--line);border-radius:8px;padding:7px 12px}
+  button{cursor:pointer} button:hover{background:#28345a} button:disabled{opacity:.5;cursor:default}
+  button.primary{background:var(--accent);color:#1a1200;border-color:transparent;font-weight:700}
+  input{background:#0e1530} input[type=number]{width:90px}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+  .kpi{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+  .kpi small{font-size:14px;font-weight:400;color:var(--muted);margin-left:4px}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--bad);display:inline-block;margin-right:6px}
+  .dot.on{background:var(--ok)}
+  canvas{width:100%;display:block;background:#0e1530;border-radius:8px}
+  .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--muted);margin-top:6px}
+  .legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:4px}
+  .tbl{overflow-x:auto}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+  #swingLog{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto}
+  #swingLog li{padding:4px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}
+  .prog{height:6px;background:#0e1530;border-radius:3px;overflow:hidden;margin-top:6px}
+  .prog div{height:100%;width:0;background:var(--accent)}
+  #toast{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#2a1a1f;border:1px solid var(--bad);
+    padding:8px 14px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw;z-index:9}
+  #toast.show{opacity:1}
+  code{background:#0e1530;padding:1px 5px;border-radius:4px}
+</style>
+</head>
+<body>
+<main>
+  <h1>超音波桌球 Dashboard<span>AMB82-MINI + HC-SR04</span></h1>
+  <div class="muted">即時監看感測資料、揮拍事件，並記錄測試數據（可匯出 CSV 放進報告）。</div>
+
+  <div class="grid">
+    <!-- 連線 -->
+    <section class="card c12">
+      <h2>資料來源</h2>
+      <div class="row">
+        <select id="srcSel">
+          <option value="mqtt">MQTT（Wi-Fi，遠端也能看）</option>
+          <option value="serial">USB 序列埠（Web Serial）</option>
+        </select>
+        <span id="mqttOpts" class="row" style="margin:0">
+          Broker <input id="brokerUrl" size="34" value="wss://broker.emqx.io:8084/mqtt">
+          裝置 ID <input id="devId" size="10" value="team01">
+        </span>
+        <button id="btnConn" class="primary">連線</button>
+        <span><span id="connDot" class="dot"></span><span id="connText">未連線</span></span>
+        <span id="boardStatus" class="muted"></span>
+      </div>
+      <div class="small muted">MQTT：韌體要把 <code>USE_MQTT</code> 設為 1，且 <code>DEVICE_ID</code> 與這裡相同。USB：遊戲網頁與 Arduino 序列埠監控視窗要先關掉（同一個 COM 埠一次只能給一個程式用）。</div>
+    </section>
+
+    <!-- KPI -->
+    <section class="card c3"><h2>目前距離</h2><div class="kpi" id="kDist">--<small>cm</small></div><div id="kZone" class="muted">—</div></section>
+    <section class="card c3"><h2>取樣率 / 有效率（近 1 秒）</h2><div class="kpi" id="kRate">--<small>Hz</small></div><div id="kValid" class="muted">—</div></section>
+    <section class="card c3"><h2>近 1 秒穩定度</h2><div class="kpi" id="kSd">--<small>cm (SD)</small></div><div id="kMean" class="muted">—</div></section>
+    <section class="card c3"><h2>揮拍次數</h2><div class="kpi" id="kSwings">0<small>次</small></div><div id="kLastSwing" class="muted">—</div></section>
+
+    <!-- 圖表 -->
+    <section class="card c8">
+      <h2>距離即時曲線（最近 10 秒）</h2>
+      <canvas id="chart" width="1200" height="360"></canvas>
+      <div class="legend">
+        <span><i style="background:#e8ecf8"></i>距離</span>
+        <span><i style="background:var(--accent)"></i>板上偵測到揮拍</span>
+        <span><i style="background:var(--bad)"></i>量不到（-1）</span>
+      </div>
+    </section>
+    <section class="card c4">
+      <h2>揮拍事件</h2>
+      <ul id="swingLog"><li class="muted">尚無資料</li></ul>
+      <h2 style="margin-top:14px">遠端控制板載 LED（Digital Output）</h2>
+      <div class="row">
+        <button id="btnLedG">綠燈亮 0.3 秒</button>
+        <button id="btnLedB">藍燈亮 0.3 秒</button>
+      </div>
+      <div class="small muted">透過 MQTT 的 <code>cmd</code> topic 或 USB 序列埠送出指令 h / m。</div>
+    </section>
+
+    <!-- 測試記錄 -->
+    <section class="card c12">
+      <h2>測試記錄（報告「測試驗證」用）</h2>
+      <div class="row">
+        測試條件 <input id="tName" size="22" value="靜態 30 cm 紙板">
+        實際距離 <input id="tRef" type="number" step="0.1" value="30"> cm（不知道就留空）
+        筆數 <input id="tN" type="number" min="10" max="2000" value="100">
+        <button id="btnRec" class="primary">開始記錄</button>
+        <button id="btnCsv">匯出 CSV</button>
+        <button id="btnRaw">匯出最後一次原始資料</button>
+        <button id="btnClear">清除表格</button>
+      </div>
+      <div class="prog"><div id="recBar"></div></div>
+      <div class="small muted" style="margin-top:6px">每次記錄會收集接下來的 N 筆資料。誤差 = 平均 − 實際距離；量不到的資料（-1）只計入有效率，不計入平均。揮拍測試可把實際距離留空，看「期間揮拍」欄。</div>
+      <div class="tbl" style="margin-top:8px">
+        <table>
+          <thead><tr><th>#</th><th>測試條件</th><th class="n">實際(cm)</th><th class="n">筆數</th><th class="n">有效率</th>
+            <th class="n">平均</th><th class="n">標準差</th><th class="n">最小</th><th class="n">最大</th>
+            <th class="n">誤差</th><th class="n">誤差%</th><th class="n">期間揮拍</th><th>時間</th></tr></thead>
+          <tbody id="tBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+<div id="toast"></div>
+
+<script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let toastT = 0;
+function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3500); }
+
+/* ---------- 設定記憶 ---------- */
+try {
+  const s = JSON.parse(localStorage.getItem('uspp.dash') || '{}');
+  if (s.broker) $('brokerUrl').value = s.broker;
+  if (s.dev) $('devId').value = s.dev;
+  if (s.src) $('srcSel').value = s.src;
+} catch (e) {}
+function saveSettings() {
+  try { localStorage.setItem('uspp.dash', JSON.stringify({ broker: $('brokerUrl').value, dev: $('devId').value, src: $('srcSel').value })); } catch (e) {}
+}
+function syncSrcUI() { $('mqttOpts').hidden = $('srcSel').value !== 'mqtt'; }
+$('srcSel').onchange = () => { syncSrcUI(); saveSettings(); };
+syncSrcUI();
+
+/* ---------- 資料 ---------- */
+const samples = [];   // {t, d}
+const swings = [];    // {t, speed}
+let swingCount = 0;
+let lastSampleT = 0;
+
+function onSample(t, d) {
+  samples.push({ t, d });
+  while (samples.length && t - samples[0].t > 10000) samples.shift();
+  lastSampleT = t;
+  if (rec) recPush(d);
+}
+function onSwing(t, speed) {
+  swingCount++;
+  swings.push({ t, speed }); while (swings.length > 50) swings.shift();
+  if (rec) rec.swings++;
+  const li = document.createElement('li');
+  li.innerHTML = `<span>${new Date().toLocaleTimeString()}</span><b>${speed} cm/s</b>`;
+  const ul = $('swingLog'); if (ul.firstElementChild && ul.firstElementChild.classList.contains('muted')) ul.innerHTML = '';
+  ul.prepend(li); while (ul.children.length > 30) ul.lastChild.remove();
+}
+function zone(d) {
+  if (d < 0) return ['量不到', 'var(--bad)'];
+  if (d < 5) return ['太近（可能不準）', 'var(--warn)'];
+  if (d < 30) return ['擊球區', 'var(--accent)'];
+  if (d < 70) return ['待機區', 'var(--ok)'];
+  return ['遠方 / 背景', 'var(--muted)'];
+}
+
+/* ---------- 連線狀態 ---------- */
+let connected = false, mode = null;
+function setConn(on, text) {
+  connected = on;
+  $('connDot').classList.toggle('on', on);
+  $('connText').textContent = text || (on ? '已連線' : '未連線');
+  $('btnConn').textContent = on ? '中斷' : '連線';
+  $('srcSel').disabled = on;
+}
+
+/* ---------- MQTT ---------- */
+let client = null, topicBase = '';
+function connectMqtt() {
+  if (!window.mqtt) { toast('MQTT 函式庫載入失敗，請確認網路'); return; }
+  const dev = $('devId').value.trim();
+  if (!/^[\w-]{1,32}$/.test(dev)) { toast('裝置 ID 只能用英數字、底線、減號'); return; }
+  topicBase = `uspong/${dev}/`;
+  saveSettings();
+  setConn(false, '連線中…');
+  client = mqtt.connect($('brokerUrl').value.trim(), { clientId: 'uspong-dash-' + Math.random().toString(16).slice(2, 8), reconnectPeriod: 3000, connectTimeout: 8000 });
+  mode = 'mqtt';
+  client.on('connect', () => {
+    setConn(true, 'MQTT 已連線');
+    client.subscribe([topicBase + 'dist', topicBase + 'event', topicBase + 'status']);
+  });
+  client.on('reconnect', () => setConn(false, '重新連線中…'));
+  client.on('error', e => toast('MQTT 錯誤：' + e.message));
+  client.on('message', (topic, buf) => {
+    const msg = buf.toString();
+    const now = performance.now();
+    if (topic.endsWith('/status')) {
+      $('boardStatus').innerHTML = msg === 'online' ? '板子：<span style="color:var(--ok)">online</span>' : '板子：<span style="color:var(--bad)">offline</span>';
+      return;
+    }
+    let j; try { j = JSON.parse(msg); } catch (e) { return; }
+    if (topic.endsWith('/dist') && Array.isArray(j.d)) {
+      // 一包約 3 筆、間隔 30 ms，換算回接收端的時間軸
+      j.d.forEach((d, i) => onSample(now - (j.d.length - 1 - i) * 30, +d));
+    } else if (topic.endsWith('/event') && j.swing != null) {
+      onSwing(now, Math.round(j.swing));
+    }
+  });
+}
+
+/* ---------- Web Serial ---------- */
+let port = null, reader = null, writer = null;
+async function connectSerial() {
+  if (!('serial' in navigator)) { toast('此瀏覽器不支援 Web Serial，請用電腦版 Chrome / Edge，或改用 MQTT'); return; }
+  try { port = await navigator.serial.requestPort(); await port.open({ baudRate: 115200 }); }
+  catch (e) { toast('連線取消或失敗：' + e.message); port = null; return; }
+  mode = 'serial'; saveSettings(); setConn(true, 'USB 已連線');
+  try { writer = port.writable.getWriter(); writer.write(new TextEncoder().encode('g')).catch(() => {}); } catch (e) { writer = null; }
+  const dec = new TextDecoderStream();
+  const pipe = port.readable.pipeTo(dec.writable).catch(() => {});
+  reader = dec.readable.getReader();
+  let buf = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        const now = performance.now();
+        if (line.startsWith('D,')) { const d = parseFloat(line.slice(2)); if (!isNaN(d)) onSample(now, d); }
+        else if (line.startsWith('S,')) { const s = parseInt(line.slice(2), 10); if (!isNaN(s)) onSwing(now, s); }
+      }
+      if (buf.length > 2000) buf = '';
+    }
+  } catch (e) { console.warn(e); }
+  try { reader.releaseLock(); } catch (e) {}
+  if (writer) { try { writer.releaseLock(); } catch (e) {} writer = null; }
+  await pipe;
+  try { await port.close(); } catch (e) {}
+  port = null; reader = null; mode = null; setConn(false);
+}
+
+$('btnConn').onclick = async () => {
+  if (connected || client) {
+    if (mode === 'mqtt' && client) { client.end(true); client = null; mode = null; setConn(false); $('boardStatus').textContent = ''; }
+    else if (mode === 'serial' && reader) { try { await reader.cancel(); } catch (e) {} }
+    return;
+  }
+  $('srcSel').value === 'mqtt' ? connectMqtt() : connectSerial();
+};
+
+function sendCmd(c) {
+  if (mode === 'mqtt' && client && client.connected) client.publish(topicBase + 'cmd', c);
+  else if (mode === 'serial' && writer) writer.write(new TextEncoder().encode(c)).catch(() => {});
+  else toast('請先連線');
+}
+$('btnLedG').onclick = () => sendCmd('h');
+$('btnLedB').onclick = () => sendCmd('m');
+
+/* ---------- 測試記錄 ---------- */
+let rec = null, lastRaw = [];
+const results = [];
+function stats(arr) {
+  const v = arr.filter(d => d > 0);
+  const n = v.length;
+  if (!n) return { valid: 0, mean: NaN, sd: NaN, min: NaN, max: NaN };
+  const mean = v.reduce((a, b) => a + b, 0) / n;
+  const sd = n > 1 ? Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : 0;
+  return { valid: n, mean, sd, min: Math.min(...v), max: Math.max(...v) };
+}
+function recPush(d) {
+  rec.data.push(d);
+  $('recBar').style.width = (rec.data.length / rec.n * 100) + '%';
+  if (rec.data.length >= rec.n) finishRec();
+}
+function finishRec() {
+  const s = stats(rec.data);
+  const ref = rec.ref;
+  const err = (ref != null && !isNaN(s.mean)) ? s.mean - ref : NaN;
+  results.push({ name: rec.name, ref, n: rec.data.length, validPct: s.valid / rec.data.length * 100,
+                 mean: s.mean, sd: s.sd, min: s.min, max: s.max, err, errPct: ref ? err / ref * 100 : NaN,
+                 swings: rec.swings, time: new Date().toLocaleString() });
+  lastRaw = rec.data.slice();
+  rec = null; $('btnRec').textContent = '開始記錄'; $('btnRec').disabled = false;
+  renderTable(); toast('記錄完成');
+}
+const f = (v, k = 2) => (v == null || isNaN(v)) ? '—' : v.toFixed(k);
+function renderTable() {
+  $('tBody').innerHTML = results.map((r, i) =>
+    `<tr><td>${i + 1}</td><td>${esc(r.name)}</td><td class="n">${r.ref == null ? '—' : r.ref}</td><td class="n">${r.n}</td>` +
+    `<td class="n">${f(r.validPct, 1)}%</td><td class="n">${f(r.mean)}</td><td class="n">${f(r.sd)}</td>` +
+    `<td class="n">${f(r.min, 1)}</td><td class="n">${f(r.max, 1)}</td><td class="n">${f(r.err)}</td>` +
+    `<td class="n">${f(r.errPct, 1)}</td><td class="n">${r.swings}</td><td>${esc(r.time)}</td></tr>`).join('');
+}
+$('btnRec').onclick = () => {
+  if (!connected) { toast('請先連線'); return; }
+  const n = Math.max(10, Math.min(2000, parseInt($('tN').value, 10) || 100));
+  const refStr = $('tRef').value.trim();
+  rec = { name: $('tName').value.trim() || '未命名', ref: refStr === '' ? null : parseFloat(refStr), n, data: [], swings: 0 };
+  $('btnRec').textContent = '記錄中…'; $('btnRec').disabled = true; $('recBar').style.width = '0';
+};
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' }));   // BOM：Excel 開中文不亂碼
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const csvCell = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
+$('btnCsv').onclick = () => {
+  if (!results.length) { toast('還沒有測試資料'); return; }
+  const head = ['#', '測試條件', '實際距離cm', '筆數', '有效率%', '平均cm', '標準差cm', '最小cm', '最大cm', '誤差cm', '誤差%', '期間揮拍', '時間'];
+  const rows = results.map((r, i) => [i + 1, r.name, r.ref ?? '', r.n, f(r.validPct, 1), f(r.mean), f(r.sd), f(r.min, 1), f(r.max, 1), f(r.err), f(r.errPct, 1), r.swings, r.time]);
+  download('uspong_tests.csv', [head, ...rows].map(r => r.map(csvCell).join(',')).join('\n'));
+};
+$('btnRaw').onclick = () => {
+  if (!lastRaw.length) { toast('還沒有原始資料'); return; }
+  download('uspong_raw.csv', 'index,distance_cm\n' + lastRaw.map((d, i) => `${i},${d}`).join('\n'));
+};
+$('btnClear').onclick = () => { results.length = 0; renderTable(); };
+
+/* ---------- 畫面更新 ---------- */
+function draw(now) {
+  const c = $('chart'), g = c.getContext('2d'), W = c.width, H = c.height;
+  const padL = 44, padB = 22, pw = W - padL - 8, ph = H - padB - 8;
+  g.clearRect(0, 0, W, H);
+  const valid = samples.filter(s => s.d > 0).map(s => s.d);
+  const maxY = Math.max(60, Math.ceil((valid.length ? Math.max(...valid) : 60) / 20) * 20);
+  const X = t => padL + pw - (now - t) / 10000 * pw;
+  const Y = d => 8 + ph - Math.min(d, maxY) / maxY * ph;
+  g.font = '20px system-ui'; g.fillStyle = '#9aa6c4'; g.strokeStyle = 'rgba(255,255,255,.08)'; g.lineWidth = 1;
+  for (let v = 0; v <= maxY; v += maxY / 4) {
+    g.beginPath(); g.moveTo(padL, Y(v)); g.lineTo(W - 8, Y(v)); g.stroke();
+    g.fillText(Math.round(v), 4, Y(v) + 6);
+  }
+  for (let s = 0; s <= 10; s += 2) g.fillText(`-${s}s`, X(now - s * 1000) - 14, H - 2);
+  g.fillStyle = 'rgba(255,165,58,.85)';
+  for (const s of swings) { const x = X(s.t); if (x >= padL) g.fillRect(x - 1.5, 8, 3, ph); }
+  g.fillStyle = 'rgba(255,93,108,.9)';
+  for (const s of samples) if (s.d < 0) { const x = X(s.t); if (x >= padL) g.fillRect(x - 2, H - padB - 6, 4, 6); }
+  g.strokeStyle = '#e8ecf8'; g.lineWidth = 3; g.beginPath();
+  let started = false;
+  for (const s of samples) {
+    const x = X(s.t); if (x < padL) continue;
+    if (s.d < 0) { started = false; continue; }
+    started ? g.lineTo(x, Y(s.d)) : g.moveTo(x, Y(s.d)); started = true;
+  }
+  g.stroke();
+}
+function updateKpi(now) {
+  const recent = samples.filter(s => now - s.t <= 1000);
+  const stale = !connected || now - lastSampleT > 800;
+  const last = samples.length ? samples[samples.length - 1].d : -1;
+  $('kDist').innerHTML = (stale || last < 0 ? '--' : last.toFixed(1)) + '<small>cm</small>';
+  const [zn, zc] = stale ? ['沒收到資料', 'var(--muted)'] : zone(last);
+  $('kZone').textContent = zn; $('kZone').style.color = zc;
+  $('kRate').innerHTML = (stale ? '--' : recent.length) + '<small>Hz</small>';
+  const s = stats(recent.map(r => r.d));
+  $('kValid').textContent = recent.length ? `有效 ${Math.round(s.valid / recent.length * 100)}%` : '—';
+  $('kSd').innerHTML = (s.valid > 1 ? s.sd.toFixed(2) : '--') + '<small>cm (SD)</small>';
+  $('kMean').textContent = s.valid ? `平均 ${s.mean.toFixed(1)} cm` : '—';
+  $('kSwings').innerHTML = swingCount + '<small>次</small>';
+  const ls = swings[swings.length - 1];
+  $('kLastSwing').textContent = ls ? `上次 ${ls.speed} cm/s，${((now - ls.t) / 1000).toFixed(1)} 秒前` : '—';
+}
+let lastKpi = 0;
+function frame(now) {
+  draw(now);
+  if (now - lastKpi > 150) { updateKpi(now); lastKpi = now; }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

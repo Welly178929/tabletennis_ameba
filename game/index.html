@@ -112,6 +112,16 @@
     border:1px solid var(--miss);padding:8px 14px;border-radius:8px;z-index:9;opacity:0;
     transition:opacity .2s;pointer-events:none;max-width:90vw}
   #toast.show{opacity:1}
+
+  /* AI 教練 */
+  #aiMsg{position:fixed;left:20px;bottom:22px;max-width:min(360px,40vw);background:rgba(14,20,40,.8);
+    border:1px solid rgba(108,198,255,.4);border-radius:10px;padding:8px 12px;font-size:14px;pointer-events:none}
+  #aiMsg b{color:var(--blue)}
+  #resAI table{width:100%;border-collapse:collapse;font-size:14px;margin:6px 0}
+  #resAI th,#resAI td{padding:3px 6px;border-bottom:1px solid var(--line);text-align:left}
+  #resAI td.num{text-align:right;font-variant-numeric:tabular-nums}
+  #resAI .bar{display:inline-block;height:8px;border-radius:4px;background:var(--blue);vertical-align:middle;margin-left:6px}
+  #resAI ul{margin:6px 0;padding-left:20px} #resAI li{margin:3px 0}
 </style>
 </head>
 <body>
@@ -123,6 +133,7 @@
   <div><div id="hudLives"></div></div>
 </div>
 
+<div id="aiMsg" class="hidden"></div>
 <div id="judge"><div id="judgeText"></div><div id="judgeSub"></div></div>
 <div id="banner"></div>
 
@@ -150,6 +161,7 @@
     <h2 id="resTitle"></h2>
     <div id="resStars"></div>
     <div id="resStats"></div>
+    <div id="resAI"></div>
     <h3>排行榜</h3>
     <ol id="resBoard"></ol>
     <div class="btns">
@@ -188,10 +200,12 @@
   <canvas id="spark" width="576" height="160"></canvas>
   <div class="small muted" style="margin-top:4px">白線：距離　藍虛線：待機距離　橘虛線：揮拍門檻　橘直線：偵測到揮拍</div>
   <div id="swingInfo" class="small" style="margin-top:6px">尚未揮拍</div>
+  <button id="btnDbg" style="margin-top:6px">匯出偵測紀錄 CSV</button>
   <h3>判定參數</h3>
   <div id="sliders"></div>
   <div class="row"><label><input type="checkbox" id="soundChk"> 音效</label></div>
   <button id="btnReset">恢復預設值</button>
+  <button id="btnAIReset" style="margin-top:8px">重置 AI 記憶</button>
 </aside>
 <div id="toast"></div>
 
@@ -263,7 +277,12 @@ function markTiming(dt) {
 document.addEventListener('click', e => { const b = e.target.closest('button'); if (b) b.blur(); });
 
 /* ============ 序列埠（Web Serial） ============ */
-let port = null, reader = null, connected = false;
+let port = null, reader = null, writer = null, connected = false;
+// 傳一個字母指令給 AMB82-MINI（h = 綠燈：回擊成功、m = 藍燈：漏接、g = 遊戲輸出模式）
+function sendCmd(c) {
+  if (!writer) return;
+  writer.write(new TextEncoder().encode(c)).catch(() => {});
+}
 function updateConn() {
   $('connDot').classList.toggle('on', connected);
   $('connText').textContent = connected ? '已連線' : '未連線';
@@ -276,6 +295,7 @@ async function connectSerial() {
     await port.open({ baudRate: 115200 });
   } catch (e) { toast('連線取消或失敗：' + e.message + '（Arduino 序列埠監控視窗要先關掉）'); port = null; return; }
   connected = true; updateConn(); toast('已連接，請拿拍子在感測器前試揮');
+  try { writer = port.writable.getWriter(); sendCmd('g'); } catch (e) { writer = null; }
   readLoop();
 }
 async function readLoop() {
@@ -288,57 +308,118 @@ async function readLoop() {
       const { value, done } = await reader.read();
       if (done) break;
       buf += value;
+      // 一次 read() 可能同時收到好幾行（USB 會把資料打包送來）。如果都用「收到的時間」，
+      // 這幾筆會擠在同一個時間點，慢動作看起來像瞬間完成而被誤判成揮拍。
+      // 韌體固定每 30 ms 量一筆，所以從最後一筆（≈ 現在）往回每筆減 30 ms 還原量測時間。
+      const now = performance.now();
+      const lines = [];
       let i;
-      while ((i = buf.indexOf('\n')) >= 0) { handleLine(buf.slice(0, i).trim()); buf = buf.slice(i + 1); }
+      while ((i = buf.indexOf('\n')) >= 0) { lines.push(buf.slice(0, i).trim()); buf = buf.slice(i + 1); }
+      const nD = lines.reduce((n, l) => n + (l.startsWith('D,') ? 1 : 0), 0);
+      let j = 0;
+      for (const l of lines) handleLine(l, now - (l.startsWith('D,') ? (nD - 1 - j++) * SAMPLE_MS : 0), nD);
       if (buf.length > 2000) buf = '';
     }
   } catch (e) { console.warn(e); }
   try { reader.releaseLock(); } catch (e) {}
+  if (writer) { try { writer.releaseLock(); } catch (e) {} writer = null; }
   await pipeDone;
   try { await port.close(); } catch (e) {}
   reader = null; port = null; connected = false; updateConn();
 }
 async function disconnectSerial() { if (reader) { try { await reader.cancel(); } catch (e) {} } }
-function handleLine(line) {
+const SAMPLE_MS = 30;      // 韌體取樣間隔
+function handleLine(line, t, burst) {
   if (line.startsWith('D,')) {
     const d = parseFloat(line.slice(2));
-    if (!isNaN(d)) onSample(performance.now(), d);
+    if (isNaN(d)) return;
+    t = Math.max(t, lastSampleT + 1);             // 時間不能倒退
+    dbgLog('D', t, d, burst);
+    onSample(t, d);
   }
+}
+
+/* ============ 偵測紀錄（除錯用，可匯出 CSV） ============ */
+const dbg = [];
+function dbgLog(type, t, a = '', b = '') {
+  dbg.push([Math.round(t), type, typeof a === 'number' ? Math.round(a * 10) / 10 : a, b]);
+  if (dbg.length > 40000) dbg.splice(0, 10000);   // 約保留最近 15 分鐘
+}
+function exportDbg() {
+  if (!dbg.length) { toast('還沒有資料'); return; }
+  const esc = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
+  const csv = 't_ms,type,value,extra\n' + dbg.map(r => r.map(esc).join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
+  a.download = 'game_debug.csv'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 /* ============ 揮拍偵測 ============ */
 const samples = [];       // {t, d}
 const swingMarks = [];    // 偵測到揮拍的時間點（畫圖用）
-let lastDist = -1, lastSampleT = 0, lastSwingT = 0;
+let lastDist = -1, lastSampleT = 0, lastSwingT = 0, lastInvalidT = -1e9, lastIgnoredT = -1e9;
+
+// 防誤判：超音波偶爾收到旁邊／後方物體（例如玩家身體，實測約 57、62、70 cm）的回波，
+// 舊版會把「背景 → 拍子」的跳變當成 1000+ cm/s 的揮拍。實測手推 50–470 cm/s，快打單筆可縮短 23 cm 以上。
+// 參數用實測紀錄重播決定（game_debug.csv、game_debug_fast.csv、Dashboard 錄的輕推／慢推／靜止資料）
+const SWING_START_MARGIN = 8;    // 起點只能在「待機距離 + 8 cm」以內：身體／背景回波（57 cm 以上）不會被當成起點
+const SWING_MAX_SPEED = 800;     // cm/s，超過不是手推
+const SWING_MAX_STEP = 30;       // 相鄰兩筆最多縮短 30 cm
+const SWING_BACK_TOL = 3;        // 推進中允許的反向抖動
+const SWING_MIN_STEPS = 2;       // 至少 2 段、且最近 2 段沒有變遠
 
 function onSample(t, d) {
   samples.push({ t, d });
   while (samples.length && t - samples[0].t > 3000) samples.shift();
   lastSampleT = t;
-  if (d < 0) return;
+  if (d < 0) { lastInvalidT = t; return; }
   lastDist = d;
   if (calib.mode === 'rest') calib.restVals.push(d);
   if (t - lastSwingT < 280) return;                // 冷卻時間，避免一次揮拍算兩次
 
   // 在時間窗內找最遠點；只接受從「待機附近」開始的推進，
-  // 避免拍子從旁邊伸進來（牆壁 → 拍子）被誤判成揮拍
-  let maxD = -1, maxT = t;
+  // 避免拍子從旁邊伸進來、或回波跳到身體／背景再跳回拍子時被誤判成揮拍
+  let maxD = -1, maxT = t, maxI = -1;
   for (let i = samples.length - 1; i >= 0; i--) {
     const s = samples[i];
     if (t - s.t > CFG.lookbackMs) break;
-    if (s.d > 0 && s.d <= CFG.restCm + 25 && s.d > maxD) { maxD = s.d; maxT = s.t; }
+    if (s.d > 0 && s.d <= CFG.restCm + SWING_START_MARGIN && s.d > maxD) { maxD = s.d; maxT = s.t; maxI = i; }
   }
   const drop = maxD - d;
-  if (maxD > 0 && drop >= CFG.dropCm) {
-    const dt = Math.max(t - maxT, 16);
-    const speed = drop / dt * 1000;                // cm/s
-    const power = clamp((speed - 80) / 250, 0, 1);
-    lastSwingT = t;
-    triggerSwing(t, power, 'sensor', speed);
+  if (maxD <= 0 || drop < CFG.dropCm) return;
+  const dt = Math.max(t - maxT, 16);
+  const speed = drop / dt * 1000;                  // cm/s
+
+  // 從最遠點到現在的有效資料，必須是「連續、平順地靠近」
+  const seg = samples.slice(maxI).filter(s => s.d > 0).map(s => s.d);
+  let reason = '';
+  if (t - lastInvalidT <= dt + 30) reason = '期間有量不到';
+  else if (speed > SWING_MAX_SPEED) reason = '速度過高';
+  else for (let i = 1; i < seg.length && !reason; i++) {
+    if (seg[i - 1] - seg[i] > SWING_MAX_STEP) reason = '距離跳變';
+    else if (seg[i] - seg[i - 1] > SWING_BACK_TOL) reason = '忽遠忽近';
   }
+  if (reason) {
+    // 不進入冷卻：快打時雜訊常緊接在真推拍前，冷卻會連帶漏掉下一下；同一段雜訊只記一次
+    if (t - lastIgnoredT > 280) {
+      dbgLog('IGNORED', t, speed, reason);
+      $('swingInfo').textContent = `已忽略疑似雜訊 ${Math.round(speed)} cm/s（${reason}）`;
+    }
+    lastIgnoredT = t;
+    return;
+  }
+  // 還沒累積到 2 段、或最近 2 段在變遠：先不判定，等下一筆
+  const n = seg.length;
+  if (n - 1 < SWING_MIN_STEPS || seg[n - 3] < seg[n - 2] || seg[n - 2] < seg[n - 1]) return;
+
+  const power = clamp((speed - 80) / 250, 0, 1);
+  lastSwingT = t;
+  triggerSwing(t, power, 'sensor', speed);
 }
 
 function triggerSwing(tRaw, power, src, speed) {
+  dbgLog('SWING', tRaw, speed || 0, src);
   swingMarks.push(tRaw); if (swingMarks.length > 20) swingMarks.shift();
   paddle.userData.t = performance.now(); paddle.userData.p = power;
   $('swingInfo').textContent = `上次揮拍：${src === 'sensor' ? '感測器' : '鍵盤'}` +
@@ -346,7 +427,7 @@ function triggerSwing(tRaw, power, src, speed) {
   if (calib.mode === 'beat') { calib.swings.push({ t: tRaw, src }); return; }
   if (state === 'playing') {
     const t = tRaw - (src === 'sensor' ? CFG.latSensor : CFG.latKey);
-    onSwing(t, power);
+    onSwing(t, power, src);
   }
 }
 
@@ -445,7 +526,146 @@ const LEVELS = [
   { name: '變化球', desc: '落點、高度、速度都會隨機變化。', balls: 12, T: [0.95, 1.35], gap: [1700, 2200], xr: 0.45, bounceVar: true, hint: true },
   { name: '打靶', desc: '早揮偏左、晚揮偏右；輕推落點近、用力揮落點深。打中黃色目標 +300！', balls: 12, T: [1.25, 1.25], gap: [2400, 2400], xr: 0.15, hint: true, targets: true },
   { name: 'Boss 發球機', desc: '快慢球交錯、沒有提示光圈，撐過 20 球！', balls: 20, T: [0.75, 1.45], gap: [1300, 2000], xr: 0.4, bounceVar: true, hint: false },
+  { name: 'AI 教練', desc: 'AI 會從你的揮拍資料找出弱點球路、自動調整球速與時間補償，賽後給你建議。', balls: 24, gap: [1700, 2200], hint: true, ai: true, lives: 5 },
 ];
+
+/* ============ AI 教練 Agent ============
+   觀察（感測資料）→ 判斷（貝氏估計）→ 行動（選球路、調球速、修正時間補償）
+   1. 每種球路用 Beta(a, b) 分布估計「玩家接得到的機率」，每球結束後更新（a += 接到、b += 沒接到）。
+   2. 發球前用 Thompson Sampling：從每種球路的分布各抽一個機率，挑最低的（最可能是弱點的）來發；
+      分布還很寬（資料少）的球路容易被抽中，因此會自動兼顧「探索」與「針對弱點」。
+   3. 球速用階梯法（staircase）調整：最近 6 球命中率 > 75% 就加快、< 55% 就放慢，讓玩家維持在有挑戰性的區間。
+   4. 每累積 5 次揮拍的時間誤差，若中位數偏差超過 20 ms，就自動修正一半的延遲補償（線上校正）。 */
+const ARMS = [
+  { name: '慢速高吊球', T: 1.50, zb: 0.35, h1: 0.28, k: 1.3, hint: true,
+    tip: '高吊慢球容易太早揮：等球落下、光圈縮到最小再推。' },
+  { name: '中速直球', T: 1.15, zb: 0.55, h1: 0.16, k: 1.3, hint: true,
+    tip: '基本直球還不穩：先回第 1 關練節奏，或重做一次延遲校正。' },
+  { name: '快速平擊', T: 0.85, zb: 0.60, h1: 0.08, k: 1.3, hint: true,
+    tip: '快速球來不及：待機時拍子離感測器近一點、縮短揮拍行程，提早準備。' },
+  { name: '彈地加速球', T: 1.15, zb: 0.45, h1: 0.16, k: 0.6, hint: true,
+    tip: '彈地後會加速：注意球落地後的速度變化，不要只跟著出球節奏。' },
+  { name: '無提示球', T: 1.10, zb: 0.55, h1: 0.16, k: 1.3, hint: false,
+    tip: '沒有光圈就抓不準：改看球和影子重疊的時機，或球經過球網後的節奏。' },
+  { name: '飄球（彈地變慢）', T: 1.25, zb: 0.95, h1: 0.14, k: 2.2, hint: true,
+    tip: '彈地後變慢的球容易太早揮：落地後稍微等一下再推。' },
+];
+
+function randn() { let u = 0, v = 0; while (!u) u = Math.random(); while (!v) v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+function randGamma(k) {   // Marsaglia–Tsang 法
+  if (k < 1) return randGamma(k + 1) * Math.pow(Math.random(), 1 / k);
+  const d = k - 1 / 3, c = 1 / Math.sqrt(9 * d);
+  for (;;) {
+    let x, v; do { x = randn(); v = 1 + c * x; } while (v <= 0);
+    v = v * v * v; const u = Math.random();
+    if (u < 1 - 0.0331 * x ** 4 || Math.log(u) < 0.5 * x * x + d * (1 - v + Math.log(v))) return d * v;
+  }
+}
+function randBeta(a, b) { const x = randGamma(a), y = randGamma(b); return x / (x + y); }
+
+const agent = {
+  arms: ARMS.map(() => ({ a: 1, b: 1 })),
+  speed: 1, recent: [], dts: [], calibBuf: [], powers: [], adjusts: [], run: [],
+  load() {
+    try { const s = JSON.parse(localStorage.getItem('uspp.ai') || 'null');
+      if (Array.isArray(s) && s.length === ARMS.length && s.every(o => o.a >= 1 && o.b >= 1)) this.arms = s; } catch (e) {}
+  },
+  save() { try { localStorage.setItem('uspp.ai', JSON.stringify(this.arms)); } catch (e) {} },
+  reset() { this.arms = ARMS.map(() => ({ a: 1, b: 1 })); this.save(); },
+  pHat(i) { const s = this.arms[i]; return s.a / (s.a + s.b); },
+  startRun() {
+    // 上次的記憶打 7 折：保留對玩家的了解，又能跟上玩家的進步
+    this.arms = this.arms.map(s => ({ a: 1 + (s.a - 1) * 0.7, b: 1 + (s.b - 1) * 0.7 }));
+    this.speed = 1; this.recent = []; this.dts = []; this.calibBuf = []; this.powers = []; this.adjusts = []; this.note = null; this.missStreak = 0;
+    this.run = ARMS.map(() => ({ n: 0, hit: 0 }));
+    aiSay('AI 教練：先觀察你對各種球路的反應…');
+  },
+  choose() {
+    let idx = 0, why = '';
+    if (this.missStreak >= 2) {
+      // 連續失誤：先給一顆玩家最有把握的球，避免一直被打擊信心
+      idx = ARMS.reduce((best, _, i) => this.pHat(i) > this.pHat(best) ? i : best, 0);
+      why = '（連續失誤，先來一顆你比較有把握的）';
+    } else if (Math.random() < 0.15) idx = Math.floor(Math.random() * ARMS.length);   // 少量純隨機
+    else {
+      let lo = Infinity;
+      this.arms.forEach((s, i) => { const p = randBeta(s.a, s.b); if (p < lo) { lo = p; idx = i; } });
+    }
+    const A = ARMS[idx];
+    const note = this.note && performance.now() - this.note.t < 3500 ? `<div class="small">${this.note.html}</div>` : '';
+    aiSay(`下一球：<b>${A.name}</b>${why}　估計你的命中率 ${Math.round(this.pHat(idx) * 100)}%　球速 ×${(1 / this.speed).toFixed(2)}` + note);
+    return { idx, ov: { ...A, T: A.T * this.speed } };
+  },
+  observe(idx, hit, dt, power, src) {
+    const s = this.arms[idx];
+    if (hit) s.a++; else s.b++;
+    this.run[idx].n++; if (hit) this.run[idx].hit++;
+    this.missStreak = hit ? 0 : this.missStreak + 1;
+    this.save();
+    if (hit) this.powers.push(power);
+
+    // 階梯法調整球速（speed 乘在飛行時間上：越小越快）
+    this.recent.push(hit ? 1 : 0); if (this.recent.length > 6) this.recent.shift();
+    const msgs = [];
+    if (this.recent.length >= 4) {
+      const rate = this.recent.reduce((a, b) => a + b, 0) / this.recent.length;
+      if (rate > 0.75 && this.speed > 0.72) { this.speed = Math.max(0.72, this.speed * 0.94); msgs.push('你很穩，球速加快'); }
+      else if (rate < 0.55 && this.speed < 1.3) { this.speed = Math.min(1.3, this.speed * 1.08); msgs.push('先放慢球速'); }
+    }
+
+    // 線上時間校正：只用真的有揮拍、且在判定範圍附近的資料
+    if (dt != null && src && Math.abs(dt) <= CFG.windowMs + 120) {
+      this.dts.push(dt); this.calibBuf.push({ dt, src });
+      if (this.calibBuf.length >= 5) {
+        const sensorN = this.calibBuf.filter(c => c.src === 'sensor').length;
+        const key = sensorN >= this.calibBuf.length / 2 ? 'latSensor' : 'latKey';
+        const m = median(this.calibBuf.map(c => c.dt));
+        this.calibBuf = [];
+        if (Math.abs(m) > 20) {
+          const delta = Math.round(m * 0.5 / 5) * 5;
+          const before = CFG[key];
+          CFG[key] = clamp(CFG[key] + delta, -50, 300);
+          if (CFG[key] !== before) {
+            saveCfg(); buildSliders();
+            this.adjusts.push({ key, from: before, to: CFG[key] });
+            msgs.push(`偵測到你平均${m > 0 ? '晚' : '早'} ${Math.abs(Math.round(m))} ms，${key === 'latSensor' ? '感測器' : '鍵盤'}延遲補償 ${before} → ${CFG[key]} ms`);
+          }
+        }
+      }
+    }
+    if (msgs.length) { this.note = { html: 'AI 教練：' + msgs.join('；'), t: performance.now() }; aiSay(this.note.html); }
+  },
+  reportHTML() {
+    const rows = ARMS.map((A, i) => {
+      const p = this.pHat(i), r = this.run[i];
+      return `<tr><td>${esc(A.name)}</td><td class="num">${r.hit} / ${r.n}</td>` +
+        `<td class="num">${Math.round(p * 100)}%<span class="bar" style="width:${Math.round(p * 60)}px"></span></td></tr>`;
+    }).join('');
+    const tips = [];
+    const tried = ARMS.map((_, i) => i).filter(i => this.run[i].n > 0);
+    if (tried.length) {
+      const weak = tried.reduce((w, i) => this.pHat(i) < this.pHat(w) ? i : w, tried[0]);
+      tips.push(`最大弱點：<b>${esc(ARMS[weak].name)}</b>（估計命中率 ${Math.round(this.pHat(weak) * 100)}%）— ${esc(ARMS[weak].tip)}`);
+    }
+    if (this.dts.length >= 3) {
+      const m = Math.round(median(this.dts));
+      if (m < -30) tips.push(`整體揮拍偏<b>早</b> ${-m} ms：看到光圈快縮完再推。`);
+      else if (m > 30) tips.push(`整體揮拍偏<b>晚</b> ${m} ms：拍子提早回到待機位置準備。`);
+      else tips.push(`時間誤差中位數 ${m} ms，節奏很準！`);
+    }
+    if (this.powers.length >= 3) {
+      const avg = this.powers.reduce((a, b) => a + b, 0) / this.powers.length;
+      tips.push(avg < 0.3 ? `平均力道 ${Math.round(avg * 100)}% 偏小：揮快一點可以打出殺球（分數 +50%）。`
+                          : `平均力道 ${Math.round(avg * 100)}%，${avg >= 0.6 ? '殺球很有威脅！' : '可以再加速拿殺球分數。'}`);
+    }
+    for (const a of this.adjusts) tips.push(`已自動調整${a.key === 'latSensor' ? '感測器' : '鍵盤'}延遲補償：${a.from} → ${a.to} ms`);
+    tips.push(`最後球速倍率 ×${(1 / this.speed).toFixed(2)}`);
+    return `<h3>AI 教練分析</h3><table><tr><th>球路</th><th class="num">本局接到</th><th class="num">AI 估計命中率</th></tr>${rows}</table>` +
+      `<ul>${tips.map(t => `<li>${t}</li>`).join('')}</ul>`;
+  },
+};
+agent.load();
+function aiSay(html) { $('aiMsg').innerHTML = html; }
 
 /* ============ 遊戲狀態 ============ */
 let state = 'menu';   // menu | playing | result | calib
@@ -462,18 +682,20 @@ function posAt(b, now) {
   return { x: lerp(sg.a.x, sg.b.x, s), y, z: lerp(sg.a.z, sg.b.z, s), i };
 }
 
-function genIncoming(L, idx, now) {
+// ov（選用）：AI 教練指定的球路 { T, zb, h1, k }
+function genIncoming(L, idx, now, ov) {
   const f = L.balls > 1 ? idx / (L.balls - 1) : 0;
-  const T = L.ramp ? lerp(L.ramp[0], L.ramp[1], f) : rand(L.T[0], L.T[1]);
-  const xr = L.xr || 0;
+  const T = ov ? ov.T : L.ramp ? lerp(L.ramp[0], L.ramp[1], f) : rand(L.T[0], L.T[1]);
+  const xr = ov ? 0.3 : (L.xr || 0);
   const P0 = { x: rand(-0.12, 0.12), y: 1.02, z: -1.62 };
   const H = { x: rand(-xr, xr), y: L.bounceVar ? rand(0.9, 1.08) : 0.97, z: HIT_Z };
-  const zb = L.bounceVar ? rand(0.3, 0.8) : 0.55;
+  const zb = ov ? ov.zb : L.bounceVar ? rand(0.3, 0.8) : 0.55;
   const fz = (zb - P0.z) / (H.z - P0.z);
   const B = { x: lerp(P0.x, H.x, fz), y: TABLE.top + R, z: zb };
   const d1 = zb - P0.z, d2 = H.z - zb;
-  const T1 = T * d1 / (d1 + d2 * 1.3) * 1000, T2 = T * 1000 - T1;
-  const h1 = 0.1 + 0.12 * clamp((T - 0.7) / 0.8, 0, 1);   // 慢球弧度較高
+  const k = ov ? ov.k : 1.3;                                // k 越大，彈地後越慢
+  const T1 = T * d1 / (d1 + d2 * k) * 1000, T2 = T * 1000 - T1;
+  const h1 = ov ? ov.h1 : 0.1 + 0.12 * clamp((T - 0.7) / 0.8, 0, 1);   // 慢球弧度較高
   return {
     segs: [{ t0: now, dur: T1, a: P0, b: B, h: h1 }, { t0: now + T1, dur: T2, a: B, b: H, h: 0.12 }],
     arrival: now + T * 1000,
@@ -482,14 +704,16 @@ function genIncoming(L, idx, now) {
 
 function spawnBall(now) {
   const L = game.level, idx = game.spawned++;
-  const g = genIncoming(L, idx, now);
+  const ch = L.ai ? agent.choose() : null;
+  const g = genIncoming(L, idx, now, ch && ch.ov);
+  dbgLog('BALL', g.arrival, idx + 1, `lat${CFG.latSensor}`);
   const b = { state: 'incoming', segs: g.segs, arrival: g.arrival, segIdx: 0, endAt: 0,
               mesh: new THREE.Mesh(ballGeo, ballMat),
               shadow: new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false })),
-              ring: null, target: null };
+              ring: null, target: null, arm: ch ? ch.idx : null };
   b.shadow.rotation.x = -Math.PI / 2;
   scene.add(b.mesh, b.shadow);
-  if (L.hint) {
+  if (L.hint && (!ch || ch.ov.hint)) {
     b.ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0x6cc6ff, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
     const H = g.segs[1].b; b.ring.position.set(H.x, H.y, H.z); b.ring.lookAt(camera.position); scene.add(b.ring);
   }
@@ -513,18 +737,20 @@ function removeBall(b) {
 }
 function clearBalls() { for (const b of game.balls) removeBall(b); game.balls.length = 0; }
 
-function onSwing(t, power) {
+function onSwing(t, power, src) {
   let best = null, bestDt = Infinity;
   for (const b of game.balls) {
     if (b.state !== 'incoming') continue;
     const dt = t - b.arrival;
     if (Math.abs(dt) < Math.abs(bestDt)) { best = b; bestDt = dt; }
   }
-  if (!best || Math.abs(bestDt) > CFG.windowMs + 120) { judge('揮空', 'whiff'); return; }
-  resolveHit(best, bestDt, power);
+  if (!best || Math.abs(bestDt) > CFG.windowMs + 120) { dbgLog('JUDGE', t, '', 'whiff'); judge('揮空', 'whiff'); return; }
+  const adt = Math.abs(bestDt);
+  dbgLog('JUDGE', t, bestDt, adt <= CFG.perfectMs ? 'perfect' : adt <= CFG.windowMs ? 'good' : bestDt < 0 ? 'early' : 'late');
+  resolveHit(best, bestDt, power, src);
 }
 
-function resolveHit(b, dt, power) {
+function resolveHit(b, dt, power, src) {
   const now = performance.now();
   const adt = Math.abs(dt);
   const perfect = adt <= CFG.perfectMs, good = adt <= CFG.windowMs;
@@ -542,9 +768,11 @@ function resolveHit(b, dt, power) {
   spawnFx(new THREE.Vector3(S.x, S.y, S.z), good ? (perfect ? 0x5ef0a0 : 0xffd84d) : 0xff5d6c);
   markTiming(dt);
   const sub = `${dt > 0 ? '+' : ''}${Math.round(dt)} ms · 力道 ${Math.round(power * 100)}%`;
+  if (b.arm != null) agent.observe(b.arm, good, dt, power, src);
 
   if (!good) { doMiss(dt < 0 ? '太早！' : '太慢！', sub); return; }
 
+  sendCmd('h');
   game.hits++; game.combo++; game.maxCombo = Math.max(game.maxCombo, game.combo);
   if (perfect) game.perfects++;
   const mult = 1 + Math.floor(game.combo / 5) * 0.5;
@@ -566,7 +794,9 @@ function resolveHit(b, dt, power) {
 }
 
 function doMiss(text, sub = '') {
+  dbgLog('MISS', performance.now(), '', text);
   game.lives--; game.combo = 0;
+  sendCmd('m');
   judge(text, 'miss', sub); SFX.miss(); updateHUD();
   if (game.lives <= 0 && !game.ending) {
     game.ending = true;
@@ -583,6 +813,7 @@ function gameTick(now) {
     if (b.state === 'incoming' && now > b.arrival + missAfter) {
       b.state = 'missed'; b.endAt = now + 900;
       if (b.ring) b.ring.visible = false;
+      if (b.arm != null && !game.ending) agent.observe(b.arm, false, null, 0, null);
       if (!game.ending) doMiss('沒接到！');
     }
   }
@@ -652,7 +883,7 @@ function updateHUD() {
   $('hudBalls').textContent = `球 ${game.spawned} / ${L.balls}`;
   $('hudScore').textContent = game.score;
   $('hudCombo').textContent = game.combo >= 2 ? `${game.combo} COMBO` + (game.combo >= 5 ? ` ×${1 + Math.floor(game.combo / 5) * 0.5}` : '') : '';
-  $('hudLives').textContent = '❤'.repeat(Math.max(0, game.lives)) + '♡'.repeat(3 - Math.max(0, game.lives));
+  $('hudLives').textContent = '❤'.repeat(Math.max(0, game.lives)) + '♡'.repeat((L.lives || 3) - Math.max(0, game.lives));
 }
 
 function showOnly(id) {
@@ -660,14 +891,16 @@ function showOnly(id) {
   const playing = id === null;
   $('hud').classList.toggle('hidden', !playing);
   $('timing').classList.toggle('hidden', !playing);
+  $('aiMsg').classList.toggle('hidden', !(playing && game.level && game.level.ai));
 }
 
 function startLevel(i) {
   clearBalls();
   game.runId++;
-  Object.assign(game, { li: i, level: LEVELS[i], spawned: 0, score: 0, combo: 0, maxCombo: 0, lives: 3,
+  Object.assign(game, { li: i, level: LEVELS[i], spawned: 0, score: 0, combo: 0, maxCombo: 0, lives: LEVELS[i].lives || 3,
                         hits: 0, perfects: 0, targetsHit: 0, ending: false, nextSpawn: performance.now() + 2000 });
   state = 'playing';
+  if (LEVELS[i].ai) agent.startRun();
   showOnly(null); updateHUD(); updateTimingBar();
   banner(`第 ${i + 1} 關：${LEVELS[i].name}`, LEVELS[i].desc);
 }
@@ -700,6 +933,7 @@ function endLevel(cleared) {
     `<div>分數<b>${game.score}</b></div><div>回擊<b>${game.hits} / ${L.balls}</b></div>` +
     `<div>Perfect<b>${game.perfects}</b></div><div>最高 Combo<b>${game.maxCombo}</b></div>` +
     (L.targets ? `<div>命中目標<b>${game.targetsHit}</b></div>` : '');
+  $('resAI').innerHTML = L.ai ? agent.reportHTML() : '';
   $('resBoard').innerHTML = board.map(e =>
     `<li class="${e.id === entry.id ? 'me' : ''}">${esc(e.name)} — ${e.score} ${'★'.repeat(e.stars || 0)}</li>`).join('');
   $('btnNext').style.display = (cleared && game.li < LEVELS.length - 1) ? '' : 'none';
@@ -835,6 +1069,8 @@ $('btnMenu').onclick = toMenu;
 $('nameInput').addEventListener('input', e => { CFG.name = e.target.value.trim() || '玩家'; saveCfg(); });
 $('soundChk').checked = CFG.sound;
 $('soundChk').onchange = e => { CFG.sound = e.target.checked; saveCfg(); };
+$('btnAIReset').onclick = () => { agent.reset(); toast('AI 已忘記你的弱點，重新開始觀察'); };
+$('btnDbg').onclick = exportDbg;
 $('btnReset').onclick = () => { const name = CFG.name; CFG = { ...DEFAULTS, name }; saveCfg(); buildSliders(); updateTimingBar(); $('soundChk').checked = CFG.sound; toast('已恢復預設值'); };
 
 buildSliders(); updateTimingBar(); renderMenu(); updateConn();

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" width="900" height="520" font-family="'Noto Sans TC','Microsoft JhengHei',system-ui,sans-serif">
+  <rect width="900" height="520" fill="#ffffff"/>
+  <text x="450" y="34" text-anchor="middle" font-size="22" font-weight="700" fill="#1a1f2e">HC-SR04 ↔ AMB82-MINI 接線圖</text>
+  <text x="450" y="58" text-anchor="middle" font-size="14" fill="#5a6378">Echo 為 5V 輸出，經 1kΩ / 2kΩ 分壓成約 3.3V 再進 GPIO；兩塊板子必須共地</text>
+
+  <!-- HC-SR04 -->
+  <rect x="60" y="110" width="230" height="300" rx="12" fill="#e8f1fb" stroke="#1f5fa8" stroke-width="2.5"/>
+  <text x="175" y="142" text-anchor="middle" font-size="18" font-weight="700" fill="#1f5fa8">HC-SR04</text>
+  <text x="175" y="162" text-anchor="middle" font-size="12" fill="#5a6378">超音波測距模組（5V）</text>
+  <circle cx="130" cy="205" r="30" fill="#c9d3e0" stroke="#6b778c" stroke-width="2"/>
+  <circle cx="220" cy="205" r="30" fill="#c9d3e0" stroke="#6b778c" stroke-width="2"/>
+  <text x="130" y="210" text-anchor="middle" font-size="13" fill="#2a3142">T</text>
+  <text x="220" y="210" text-anchor="middle" font-size="13" fill="#2a3142">R</text>
+  <!-- HC pins -->
+  <g font-size="15" font-weight="700" fill="#1a1f2e">
+    <circle cx="290" cy="270" r="6" fill="#d42a3a"/><text x="275" y="275" text-anchor="end">VCC</text>
+    <circle cx="290" cy="310" r="6" fill="#e08a00"/><text x="275" y="315" text-anchor="end">Trig</text>
+    <circle cx="290" cy="350" r="6" fill="#1f9d55"/><text x="275" y="355" text-anchor="end">Echo</text>
+    <circle cx="290" cy="390" r="6" fill="#222"/><text x="275" y="395" text-anchor="end">GND</text>
+  </g>
+
+  <!-- AMB82-MINI -->
+  <rect x="610" y="110" width="230" height="300" rx="12" fill="#fff3e6" stroke="#d9701a" stroke-width="2.5"/>
+  <text x="725" y="142" text-anchor="middle" font-size="18" font-weight="700" fill="#b55a0f">AMB82-MINI</text>
+  <text x="725" y="162" text-anchor="middle" font-size="12" fill="#5a6378">RTL8735B，GPIO 3.3V</text>
+  <rect x="680" y="180" width="90" height="40" rx="6" fill="#f2d9bf" stroke="#b55a0f"/>
+  <text x="725" y="205" text-anchor="middle" font-size="12" fill="#5a3008">USB → 電腦</text>
+  <g font-size="15" font-weight="700" fill="#1a1f2e">
+    <circle cx="610" cy="270" r="6" fill="#d42a3a"/><text x="625" y="275">V_USB <tspan font-weight="400" fill="#5a6378">(5V)</tspan></text>
+    <circle cx="610" cy="310" r="6" fill="#e08a00"/><text x="625" y="315">pin 2 <tspan font-weight="400" fill="#5a6378">(PF7)</tspan></text>
+    <circle cx="610" cy="350" r="6" fill="#1f9d55"/><text x="625" y="355">pin 1 <tspan font-weight="400" fill="#5a6378">(PF6)</tspan></text>
+    <circle cx="610" cy="390" r="6" fill="#222"/><text x="625" y="395">GND</text>
+  </g>
+  <text x="725" y="430" text-anchor="middle" font-size="12" fill="#5a6378">板載 LED：綠 LED_G (PE6)、藍 LED_B (PF9)</text>
+
+  <!-- wires -->
+  <g fill="none" stroke-width="3.5" stroke-linecap="round">
+    <path d="M296 270 H604" stroke="#d42a3a"/>
+    <path d="M296 310 H604" stroke="#e08a00"/>
+    <!-- Echo -> R1 -> node -->
+    <path d="M296 350 H360" stroke="#1f9d55"/>
+    <path d="M430 350 H604" stroke="#1f9d55"/>
+    <!-- node -> R2 -> GND -->
+    <path d="M500 350 V368" stroke="#1f9d55"/>
+    <path d="M500 438 V455" stroke="#222"/>
+    <path d="M296 390 H330 V455 H570 V390 H604" stroke="#222"/>
+  </g>
+  <!-- R1 (horizontal) -->
+  <rect x="360" y="338" width="70" height="24" rx="4" fill="#f5e6c8" stroke="#7a5a1e" stroke-width="2"/>
+  <text x="395" y="355" text-anchor="middle" font-size="13" font-weight="700" fill="#5a3f0f">R1 1kΩ</text>
+  <!-- R2 (vertical) -->
+  <rect x="488" y="368" width="24" height="70" rx="4" fill="#f5e6c8" stroke="#7a5a1e" stroke-width="2"/>
+  <text x="478" y="408" text-anchor="end" font-size="13" font-weight="700" fill="#5a3f0f">R2 2kΩ</text>
+  <circle cx="500" cy="350" r="5" fill="#1f9d55"/>
+  <circle cx="500" cy="455" r="5" fill="#222"/>
+  <text x="450" y="449" text-anchor="middle" font-size="12" fill="#5a6378">共地 GND</text>
+  <text x="508" y="340" font-size="12" fill="#1f7a43">≈3.3V</text>
+
+  <!-- labels on wires -->
+  <g font-size="12" fill="#5a6378">
+    <text x="450" y="262" text-anchor="middle">5V 供電（板上絲印 V_USB，約 15 mA）</text>
+    <text x="450" y="302" text-anchor="middle">Trig：10 µs 觸發脈衝（3.3V 即可觸發）</text>
+  </g>
+
+  <!-- formula box -->
+  <rect x="60" y="470" width="780" height="36" rx="8" fill="#f4f6fa" stroke="#d5dae4"/>
+  <text x="450" y="494" text-anchor="middle" font-size="14" fill="#2a3142">分壓：V<tspan font-size="10" dy="4">GPIO</tspan><tspan dy="-4"> = 5V × R2 / (R1 + R2) = 5 × 2k / 3k ≈ 3.33V　　距離(cm) = Echo 高電位時間(µs) / 58</tspan></text>
+</svg>
